@@ -18,6 +18,7 @@ import `in`.melo.data.Music
 import `in`.melo.data.MusicKind
 import `in`.melo.data.youtube.YTM_TRACK_PREFIX
 import `in`.melo.playback.isQueued
+import `in`.melo.playback.NormalizingAudioSink
 import `in`.melo.playback.StableSessionPlayer
 import `in`.melo.playback.musicOf
 import `in`.melo.playback.playableItem
@@ -76,7 +77,7 @@ internal class TogetherSync(
     private var trackDirty = true
     private var seekDirty = false
     private var publishJob: Job? = null
-    private var lastHostCheckMs = 0L
+    private val hostDrift = ArrayList<Long>(DRIFT_READINGS)
 
     // Listener side.
     private var loadingId: String? = null
@@ -92,6 +93,8 @@ internal class TogetherSync(
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
+            if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED))
+                NearbyRooms.onPlayback(player.currentMediaItem?.takeIf { player.playWhenReady && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING) }?.let(::musicOf)?.let { it.title to it.subtitle })
             if (!Together.state.value.isHost) return
             if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) trackDirty = true
             if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED,
@@ -109,7 +112,7 @@ internal class TogetherSync(
         player.addListener(listener)
         player.gate = StableSessionPlayer.CommandGate(::allows)
         stateJob = scope.launch {
-            Together.state.map { Role(it.code, it.isHost, it.connection == Together.Connection.LIVE) }
+            Together.state.map { Role(it.code, it.isHost, it.connection == Together.Connection.LIVE, it.isHost || it.listenHere) }
                 .distinctUntilChanged()
                 .collect { onRole(it) }
         }
@@ -125,11 +128,12 @@ internal class TogetherSync(
         listening = null
     }
 
-    private data class Role(val code: String?, val host: Boolean, val live: Boolean)
+    private data class Role(val code: String?, val host: Boolean, val live: Boolean, val listening: Boolean)
 
     private fun onRole(role: Role) {
         tickJob?.cancel()
         resetHost(); resetListener()
+        hush(role)
         if (role.code == null) {
             locallyPaused = false
             return
@@ -144,18 +148,39 @@ internal class TogetherSync(
         if (role.host && role.live) schedulePublish()
     }
 
+    private var unhushJob: Job? = null
+
+    /**
+     * A phone that only controls the room plays along without a sound. When it stops being one because
+     * it left, or because the room fell to it, it pauses first: music must not start on its own there.
+     */
+    private fun hush(role: Role) {
+        unhushJob?.cancel()
+        if (role.code != null && !role.listening) { NormalizingAudioSink.silenced = true; return }
+        if (!NormalizingAudioSink.silenced) return
+        if (role.code != null && !role.host) { NormalizingAudioSink.silenced = false; return }
+        deck()?.pause()
+        if (role.host) Together.setListenHere(true)
+        unhushJob = scope.launch { delay(UNHUSH_AFTER_MS); NormalizingAudioSink.silenced = false }
+    }
+
     private fun onRoomChanged() {
         val room = Together.state.value
         if (!room.inRoom) return
-        if (room.isHost) adoptGuestAdditions() else reconcile()
+        if (room.isHost) { adoptGuestAdditions(); applyGuestControl(room) } else reconcile()
     }
 
     private fun deck(): Player? = session()?.current
 
-    /** The session's answer to a controller: a listener may pause and play, and nothing else that moves the music. */
-    private fun allows(command: Int, playWhenReady: Boolean): Boolean {
+    /**
+     * The session's answer to a controller. A listener the host lets move the music does it with the
+     * usual controls: the command goes to the room, and comes back to this player with its new state.
+     * Any other listener may pause and play here, and nothing else that moves the music.
+     */
+    private fun allows(command: Int, playWhenReady: Boolean, positionMs: Long): Boolean {
         val room = Together.state.value
         if (!room.following) return true
+        if (room.canControl && sentToRoom(room, command, playWhenReady, positionMs)) return false
         return when (command) {
             Player.COMMAND_PLAY_PAUSE -> {
                 locallyPaused = !playWhenReady
@@ -173,6 +198,23 @@ internal class TogetherSync(
         }
     }
 
+    private fun sentToRoom(room: Together.State, command: Int, playWhenReady: Boolean, positionMs: Long): Boolean {
+        val at = Together.roomPositionMs() ?: room.playback.positionMs
+        when (command) {
+            Player.COMMAND_PLAY_PAUSE -> when {
+                !playWhenReady -> Together.pause(at)
+                // The room plays already: only this phone was silent, and catches up by itself.
+                room.playback.isPlaying -> return false
+                else -> { locallyPaused = false; Together.play(at, null) }
+            }
+            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> Together.next()
+            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> Together.seek(0, null)
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM -> Together.seek(positionMs.coerceAtLeast(0), null)
+            else -> return false
+        }
+        return true
+    }
+
     private var explainedAtMs = 0L
 
     /** A skip or a seek that does nothing would look broken: say once in a while who has the controls. */
@@ -188,7 +230,9 @@ internal class TogetherSync(
     private fun resetHost() {
         sentQueue = null; sentTrackId = null; sentPlaying = null
         known.clear()
+        guestSeq = Together.state.value.playback.seq
         trackDirty = true; seekDirty = false
+        hostDrift.clear()
     }
 
     private fun schedulePublish() {
@@ -245,19 +289,20 @@ internal class TogetherSync(
      * since the room's clock ran on meanwhile and every listener would be ahead of the host.
      */
     private fun hostTick() {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastHostCheckMs < HOST_CHECK_MS) return
-        lastHostCheckMs = now
         val room = Together.state.value
         if (room.connection != Together.Connection.LIVE || !room.clockSynced) return
         if (sentQueue == null) { schedulePublish(); return }
         val player = session() ?: return
-        if (!player.playWhenReady || player.playbackState != Player.STATE_READY || !room.playback.isPlaying) return
-        if (player.currentMediaItem?.mediaId != room.playback.track?.videoId) return
+        if (!player.playWhenReady || player.playbackState != Player.STATE_READY || !room.playback.isPlaying ||
+            player.currentMediaItem?.mediaId != room.playback.track?.videoId) { hostDrift.clear(); return }
         val want = Together.roomPositionMs() ?: return
         val actual = player.currentPosition
-        if (abs(actual - want) > HOST_DRIFT_LIMIT_MS) {
-            Log.i(TAG, "re-anchoring the room by ${actual - want}ms")
+        hostDrift += actual - want
+        if (hostDrift.size < DRIFT_READINGS) return
+        val drift = hostDrift.sorted()[DRIFT_READINGS / 2]
+        hostDrift.clear()
+        if (abs(drift) > if (Together.tightSync.value) HOST_DRIFT_LIMIT_MS else HOST_LOOSE_LIMIT_MS) {
+            Log.i(TAG, "re-anchoring the room by ${drift}ms")
             Together.seek(actual, Together.serverNowMs())
         }
     }
@@ -284,9 +329,29 @@ internal class TogetherSync(
         schedulePublish()
     }
 
+    /** The last state of the room this host's player has answered to. */
+    private var guestSeq = 0L
+
+    /** A listener moved the music: the host's player does it, and its own events then tell the room. */
+    private fun applyGuestControl(room: Together.State) {
+        val target = room.playback
+        if (target.seq == guestSeq) return
+        guestSeq = target.seq
+        if (sentQueue == null || target.updatedBy == null || target.updatedBy == room.you?.memberId) return
+        val player = session() ?: return
+        val track = target.track ?: return
+        val want = Together.roomPositionMs()?.takeIf { target.isPlaying } ?: target.positionMs
+        if (player.currentMediaItem?.mediaId != track.videoId) {
+            val at = (player.currentMediaItemIndex + 1 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == track.videoId }
+            if (at != null) player.seekTo(at, want) else { trackDirty = true; schedulePublish(); return }
+        } else if (abs(player.currentPosition - want) > GUEST_SEEK_MS) player.seekTo(want)
+        if (player.playWhenReady != target.isPlaying) if (target.isPlaying) player.play() else player.pause()
+    }
+
     // -------------------------------------------------------------------------------- listener --
 
     private fun resetListener() {
+        endTrim()
         loadingId = null; alignedSeq = -1; lastAnchor = null; driftStrikes = 0
     }
 
@@ -294,6 +359,7 @@ internal class TogetherSync(
         val room = Together.state.value
         if (!room.following) return
         val deck = deck() ?: return
+        if (!deck.isPlaying) endTrim()
         val target = room.playback
         val track = target.track ?: run { if (deck.playWhenReady) deck.pause(); return }
         if (deck.currentMediaItem?.mediaId != track.videoId) { load(room); return }
@@ -340,7 +406,7 @@ internal class TogetherSync(
             // A control the host just made: everyone lands on it, not only those past the drift limit.
             if (moved && abs(drift) > ALIGN_TOLERANCE_MS) { correct(deck, want, now); return }
         }
-        if (abs(drift) <= DRIFT_LIMIT_MS) { driftStrikes = 0; return }
+        if (abs(drift) <= DRIFT_LIMIT_MS) { driftStrikes = 0; trim(deck, drift); return }
         if (now < driftCooldownUntilMs || ++driftStrikes < DRIFT_STRIKES) return
         Log.i(TAG, "correcting ${drift}ms of drift")
         driftStrikes = 0
@@ -348,7 +414,35 @@ internal class TogetherSync(
         correct(deck, want, now)
     }
 
+    private val smallDrift = ArrayList<Long>(DRIFT_READINGS)
+    private var trimJob: Job? = null
+
+    /** Closes a small gap by playing a touch faster or slower for a moment: a seek would be heard as a skip. */
+    private fun trim(deck: Player, drift: Long) {
+        if (!Together.tightSync.value) { endTrim(); return }
+        // Still settling after a seek, already closing a gap, or a blend holds the speed.
+        if (correctedAtMs != 0L || trimJob?.isActive == true || deck.playbackParameters.speed != 1f ||
+            !deck.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) { smallDrift.clear(); return }
+        smallDrift += drift
+        if (smallDrift.size < DRIFT_READINGS) return
+        val gap = smallDrift.sorted()[DRIFT_READINGS / 2]
+        Log.d(TAG, "off the room by ${gap}ms, readings ${smallDrift.min()}..${smallDrift.max()}")
+        smallDrift.clear()
+        val (speed, forMs) = trimFor(gap) ?: return
+        Log.i(TAG, "easing out ${gap}ms of drift")
+        deck.setPlaybackSpeed(speed)
+        trimJob = scope.launch {
+            try { delay(forMs) } finally { if (deck.playbackParameters.speed == speed) deck.setPlaybackSpeed(1f) }
+        }
+    }
+
+    private fun endTrim() {
+        trimJob?.cancel()
+        smallDrift.clear()
+    }
+
     private fun correct(deck: Player, want: Long, now: Long) {
+        endTrim()
         deck.seekTo(want + seekLeadMs)
         correctedAtMs = now
         settledDrift.clear()
@@ -404,8 +498,22 @@ internal class TogetherSync(
         const val SETTLE_READINGS = 3
         const val MAX_LEAD_STEP_MS = 400L
         const val PUBLISH_DEBOUNCE_MS = 150L
-        const val HOST_CHECK_MS = 2_000L
-        const val HOST_DRIFT_LIMIT_MS = 400L
+        /** Readings whose median is acted on: one alone can be tens of milliseconds off. */
+        const val DRIFT_READINGS = 5
+        /** With [TRIM_FROM_MS], the most two phones may differ is under the 25 ms or so where an echo starts. */
+        const val HOST_DRIFT_LIMIT_MS = 12L
+        const val HOST_LOOSE_LIMIT_MS = 400L
+        const val TRIM_FROM_MS = 8L
+        const val TRIM_RATE = 0.02f
+
+        /** The speed that closes a gap of [driftMs], and for how long; null when it is too small to hear. */
+        fun trimFor(driftMs: Long): Pair<Float, Long>? =
+            if (abs(driftMs) < TRIM_FROM_MS) null
+            else (if (driftMs > 0) 1f - TRIM_RATE else 1f + TRIM_RATE) to (abs(driftMs) / TRIM_RATE).toLong()
+        /** A listener's seek, against the little their screen and the host's player differ anyway. */
+        const val GUEST_SEEK_MS = 1_000L
+        /** Past the fade a pause may end with. */
+        const val UNHUSH_AFTER_MS = 1_000L
         const val EXPLAIN_EVERY_MS = 4_000L
         /** The controls a listener reaches for to move the music, which only the host can. */
         private val SKIP_AND_SEEK = setOf(

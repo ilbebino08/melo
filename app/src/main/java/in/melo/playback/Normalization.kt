@@ -87,13 +87,24 @@ internal class NormalizingAudioSink(
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
-        if (factor != applied) apply()
+        if (wanted() != applied) apply()
         return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
     }
 
     private fun apply() {
-        val current = factor
+        val current = wanted()
         applied = current
         super.setVolume(volume * current)
+    }
+
+    private fun wanted(): Float = if (silenced) 0f else factor
+
+    companion object {
+        /**
+         * Both decks play on without a sound: a phone that only controls a Together room shows the
+         * room's song in the usual player. Fades write a deck's volume, so it cannot be done there.
+         * shortcut: bit-perfect USB output bypasses this sink; needs its own mute if anyone controls a room with a DAC attached.
+         */
+        @Volatile var silenced = false
     }
 }

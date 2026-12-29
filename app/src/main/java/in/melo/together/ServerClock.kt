@@ -73,7 +73,7 @@ class ServerClock(private val localNowMs: () -> Long = { System.nanoTime() / 1_0
     fun nowMs(): Long = localNowMs()
 
     private companion object {
-        const val WINDOW = 12
+        const val WINDOW = 24
         const val SAMPLE_TTL_MS = 120_000L
     }
 }

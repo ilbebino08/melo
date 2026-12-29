@@ -101,6 +101,8 @@ object Together {
         val clockSynced: Boolean = false,
         val roundTripMs: Long = 0,
         val error: String? = null,
+        /** False on a phone that only controls the room: the music plays on the others. */
+        val listenHere: Boolean = true,
     ) {
         val inRoom: Boolean get() = code != null
         val isHost: Boolean get() = you?.isHost == true
@@ -108,6 +110,8 @@ object Together {
         val following: Boolean get() = inRoom && !isHost
         val host: RoomMember? get() = members.firstOrNull(RoomMember::isHost)
         val canQueue: Boolean get() = isHost || guestsCanQueue
+        /** A listener the host lets move the music. */
+        val canControl: Boolean get() = following && !hostOnlyControl
     }
 
     /** A line for the person using this phone: a string resource and what fills it in. */
@@ -139,6 +143,7 @@ object Together {
     private var socketJob: Job? = null
     @Volatile private var token: String? = null
     private lateinit var prefs: SharedPreferences
+    private lateinit var resolver: android.content.ContentResolver
     @Volatile private var profile: Pair<String?, String?> = null to null
 
     /** The server a new room is made on: the one set in the Together screen, else the build's. */
@@ -147,7 +152,10 @@ object Together {
     fun init(context: Context) {
         if (::prefs.isInitialized) return
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        resolver = context.applicationContext.contentResolver
+        mutableTightSync.value = prefs.getBoolean(KEY_TIGHT, true)
         restoreMembership()
+        NearbyRooms.init(context)
     }
 
     fun server(): String = prefs.getString(KEY_SERVER, null)?.takeIf(String::isNotBlank) ?: defaultServer
@@ -170,10 +178,14 @@ object Together {
         profile = displayName?.trim()?.takeIf(String::isNotEmpty) to avatarUrl?.takeIf { it.startsWith("https://") }
     }
 
-    /** No name of their own yet: the others would see the phone's model. */
+    /** No name of their own yet: the others would see the phone's. */
     fun needsName(): Boolean = nickname().isBlank() && profile.first == null
 
-    fun displayName(): String = nickname().ifBlank { profile.first ?: Build.MODEL.orEmpty().ifBlank { "Melo" } }.take(MAX_NAME)
+    fun displayName(): String = nickname().ifBlank { profile.first ?: deviceName() }.take(MAX_NAME)
+
+    /** The name its owner gave the phone in Android's settings, or else its model. */
+    private fun deviceName(): String = android.provider.Settings.Global.getString(resolver, android.provider.Settings.Global.DEVICE_NAME)?.trim().orEmpty()
+        .ifBlank { Build.MODEL.orEmpty().ifBlank { "Melo" } }
 
     // ----------------------------------------------------------------------------- membership --
 
@@ -184,11 +196,15 @@ object Together {
                 name = name.trim().take(MAX_ROOM_NAME), discoverable = discoverable, guestsCanQueue = guestsCanQueue,
                 maxMembers = maxMembers.coerceIn(MIN_SIZE, MAX_SIZE),
             )
+            // Friends move the music too, unless anyone at all can walk in.
+            openControls = !discoverable
+            keepListening(true)
             enter(server, post("$server/api/parties", json.encodeToString(JoinRequest.serializer(), request), null))
         }.onFailure(::remember)
     }
 
-    suspend fun join(invite: RoomInvite): Result<String> = membershipMutex.withLock {
+    /** With [listenHere] off this phone stays silent and only controls the room. */
+    suspend fun join(invite: RoomInvite, listenHere: Boolean = true): Result<String> = membershipMutex.withLock {
         runCatching {
             val server = invite.server ?: server().ifBlank { throw TogetherException("no_server", "Set a Together server first.") }
             val code = invite.code.uppercase()
@@ -196,6 +212,7 @@ object Together {
             if (current.code == code && current.server == server) return@runCatching code
             if (current.inRoom) leaveQuietly()
             val held = storedToken(code, server)
+            keepListening(listenHere)
             enter(server, post("$server/api/parties/$code/join", json.encodeToString(JoinRequest.serializer(), request()), held))
         }.onFailure(::remember)
     }
@@ -251,6 +268,7 @@ object Together {
                 maxMembers = membership.party.maxMembers, hostOnlyControl = membership.party.hostOnlyControl,
                 guestsCanQueue = membership.party.guestsCanQueue, playback = membership.party.playback,
                 queue = membership.party.queue, connection = Connection.CONNECTING,
+                listenHere = prefs.getBoolean(KEY_LISTEN, true),
             )
         }
         connect()
@@ -264,7 +282,7 @@ object Together {
         val age = System.currentTimeMillis() - prefs.getLong(KEY_JOINED_AT, 0)
         if (server == null || held == null || age > RESTORE_WINDOW_MS) { forget(); return }
         token = held
-        mutableState.value = State(code = code, server = server, connection = Connection.CONNECTING)
+        mutableState.value = State(code = code, server = server, connection = Connection.CONNECTING, listenHere = prefs.getBoolean(KEY_LISTEN, true))
         connect()
     }
 
@@ -362,6 +380,9 @@ object Together {
     fun kick(memberId: String) = control("kick") { put("memberId", memberId) }
     fun setGuestsCanQueue(enabled: Boolean) = control("setGuestsCanQueue") { put("enabled", enabled) }
     fun setMaxMembers(size: Int) = control("setMaxMembers") { put("maxMembers", size.coerceIn(MIN_SIZE, MAX_SIZE)) }
+    /** Skips to the room's next song; a listener needs the host's leave, see [setGuestsControl]. */
+    fun next() = control("next") {}
+    fun setGuestsControl(enabled: Boolean) = control("setHostOnlyControl") { put("enabled", !enabled) }
     /** Makes another member the host; this device follows from then on. */
     fun setHost(memberId: String) = control("setHost") { put("memberId", memberId) }
 
@@ -370,6 +391,26 @@ object Together {
         control("end") {}
         scope.launch { delay(END_GRACE_MS); membershipMutex.withLock { if (mutableState.value.inRoom) leaveQuietly() } }
     }
+
+    /** Whether the music also plays on this phone, or it only controls the room. */
+    fun setListenHere(enabled: Boolean) {
+        keepListening(enabled)
+        mutableState.update { it.copy(listenHere = enabled) }
+    }
+
+    private val mutableTightSync = MutableStateFlow(true)
+    /** Whether this phone also closes the small gaps to the room; off, only those heard as an echo. */
+    val tightSync: StateFlow<Boolean> = mutableTightSync.asStateFlow()
+
+    fun setTightSync(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_TIGHT, enabled) }
+        mutableTightSync.value = enabled
+    }
+
+    private fun keepListening(enabled: Boolean) = prefs.edit { putBoolean(KEY_LISTEN, enabled) }
+
+    /** A room starts with the host alone in control; this opens it once the room is live. */
+    @Volatile private var openControls = false
 
     private fun control(action: String, body: JsonObjectBuilder.() -> Unit) = send(buildJsonObject {
         put("type", "control"); put("action", action); body()
@@ -465,6 +506,7 @@ object Together {
                             name = before.name, discoverable = before.discoverable,
                             guestsCanQueue = before.guestsCanQueue, maxMembers = before.maxMembers, code = code,
                         )
+                        openControls = !before.hostOnlyControl
                         enter(server, post("$server/api/parties", json.encodeToString(JoinRequest.serializer(), request), null))
                     } else {
                         enter(server, post("$server/api/parties/$code/join", json.encodeToString(JoinRequest.serializer(), request()), null))
@@ -491,7 +533,7 @@ object Together {
 
     /** A burst on arrival for an accurate first offset, then a slow trickle to follow drift. */
     private suspend fun DefaultClientWebSocketSession.pingLoop() {
-        repeat(4) { ping(); delay(300) }
+        repeat(8) { ping(); delay(150) }
         while (true) { delay(PING_INTERVAL_MS); ping() }
     }
 
@@ -525,6 +567,7 @@ object Together {
                     guestsCanQueue = party.guestsCanQueue, playback = party.playback, queue = party.queue,
                     connection = Connection.LIVE, error = null,
                 ) }
+                if (openControls && mutableState.value.isHost) { openControls = false; setGuestsControl(true) }
             }
             "pong" -> {
                 val sentAt = frame["clientMs"]?.jsonPrimitive?.content?.toLongOrNull() ?: return
@@ -644,6 +687,8 @@ object Together {
     private const val KEY_CODE = "room_code"
     private const val KEY_ROOM_SERVER = "room_server"
     private const val KEY_TOKEN = "room_token"
+    private const val KEY_LISTEN = "listen_here"
+    private const val KEY_TIGHT = "tight_sync"
     private const val KEY_JOINED_AT = "room_joined_at"
     private const val MAX_NAME = 40
     const val MAX_ROOM_NAME = 48
@@ -656,7 +701,7 @@ object Together {
     private const val REVIVE_RETRY_MS = 4_000L
     /** Refusals that may pass: the room is not back yet, or the server is still starting. */
     private val RETRY_REVIVE = setOf("no_such_party", "create_rate_limited", "server_full", "http_502", "http_503", "http_504")
-    private const val PING_INTERVAL_MS = 15_000L
+    private const val PING_INTERVAL_MS = 5_000L
     private const val REPORT_INTERVAL_MS = 10_000L
     private const val END_GRACE_MS = 1_500L
     /** A room outlives a process for at most this long; the server ends every room after 12 hours. */

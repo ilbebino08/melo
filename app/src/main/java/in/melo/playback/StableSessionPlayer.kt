@@ -92,7 +92,8 @@ internal class StableSessionPlayer(
      * [current] directly are not asked: that is how the room's state reaches the deck.
      */
     fun interface CommandGate {
-        fun allows(command: Int, playWhenReady: Boolean): Boolean
+        /** [positionMs] is where a seek inside the song goes. */
+        fun allows(command: Int, playWhenReady: Boolean, positionMs: Long): Boolean
     }
 
     @Volatile var gate: CommandGate? = null
@@ -100,7 +101,7 @@ internal class StableSessionPlayer(
     /** A speed a controller asked for, such as a car or an assistant. */
     var onSpeedChosen: ((Float) -> Unit)? = null
 
-    private fun allowed(command: Int, playWhenReady: Boolean = false) = gate?.allows(command, playWhenReady) != false
+    private fun allowed(command: Int, playWhenReady: Boolean = false, positionMs: Long = 0L) = gate?.allows(command, playWhenReady, positionMs) != false
 
     /** The deck the session is on right now. */
     val current: Player get() = delegate
@@ -388,7 +389,7 @@ internal class StableSessionPlayer(
         positionMs: Long,
         seekCommand: Int,
     ): ListenableFuture<*> {
-        if (!allowed(seekCommand)) return done()
+        if (!allowed(seekCommand, positionMs = positionMs)) return done()
         val d = delegate
         when (seekCommand) {
             Player.COMMAND_SEEK_TO_NEXT -> d.seekToNext()

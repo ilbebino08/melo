@@ -82,7 +82,26 @@ import `in`.melo.presentation.components.MeloTextField
 import `in`.melo.presentation.components.SmartImage
 import `in`.melo.presentation.icons.MeloIcons
 import `in`.melo.presentation.icons.meloPainter
+import `in`.melo.together.NearbyRooms
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.mutableStateMapOf
+import kotlinx.coroutines.delay
+import android.bluetooth.BluetoothDevice
+import `in`.melo.data.Onboarding
+import `in`.melo.together.NearbyDoor
+import `in`.melo.together.NearbyFound
+import `in`.melo.together.NearbyLetIn
+import `in`.melo.together.NearbyVisibility
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import `in`.melo.together.RoomInvite
+import android.bluetooth.le.ScanSettings
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
 import `in`.melo.together.RoomListing
 import `in`.melo.together.RoomPreview
 import `in`.melo.together.RoomTrack
@@ -129,6 +148,9 @@ fun TogetherHost(model: MeloModel) {
             android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show()
         }
     }
+    NearbyAskDialog()
+    val room by Together.state.collectAsState()
+    if (!room.inRoom) NearbyOffer(search = !open)
     if (open) {
         MeloBottomSheet(onDismissRequest = { TogetherUi.hide(); TogetherInvite.handled() }) {
             TogetherSheetContent(model)
@@ -249,6 +271,13 @@ private fun StartPage() {
         )
     }
 
+    if (NearbyRooms.supported(context)) {
+        NearbySection()
+        VisibilityRow()
+        NearbyLetInRow()
+        TightSyncRow()
+    }
+
     if (rooms.isNotEmpty()) {
         Section(stringResource(R.string.together_open_rooms)) {
             MeloGroupedList {
@@ -300,7 +329,12 @@ private fun JoinInvite(invite: RoomInvite) {
     var name by rememberSaveable { mutableStateOf("") }
     val unreachable = stringResource(R.string.together_unreachable)
     LaunchedEffect(invite) {
-        Together.preview(invite).onSuccess { preview = it }.onFailure { failed = it.message }
+        // Looked up again until it answers: the network may only be away for a moment.
+        while (preview == null) {
+            Together.preview(invite).onSuccess { preview = it; failed = null }
+                .onFailure { failed = (it as? Together.TogetherException)?.message ?: unreachable }
+            delay(PREVIEW_RETRY_MS)
+        }
     }
     Hero(
         title = preview?.name?.takeIf(String::isNotBlank) ?: stringResource(R.string.together_join_invite_title),
@@ -351,23 +385,22 @@ private fun JoinInvite(invite: RoomInvite) {
         Text(stringResource(R.string.together_other_server, other.substringAfter("://")),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondaryLabel)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(MeloLayout.Space3)) {
-        MeloButton(stringResource(R.string.together_not_now), style = MeloButtonStyle.Tonal, modifier = Modifier.weight(1f),
-            onClick = { TogetherInvite.handled() })
-        MeloButton(
-            stringResource(R.string.together_join), modifier = Modifier.weight(1f),
-            enabled = !busy && preview?.isFull != true && failed == null,
-            onClick = {
-                busy = true
-                if (name.isNotBlank()) Together.setNickname(name)
-                scope.launch {
-                    Together.join(invite)
-                        .onSuccess { TogetherInvite.handled() }
-                        .onFailure { failed = it.message ?: unreachable }
-                    busy = false
-                }
-            },
-        )
+    // Asked every time: one speaker for everyone, or music on every phone.
+    fun join(listenHere: Boolean) {
+        busy = true; failed = null
+        if (name.isNotBlank()) Together.setNickname(name)
+        scope.launch {
+            Together.join(invite, listenHere)
+                .onSuccess { TogetherInvite.handled() }
+                .onFailure { failed = (it as? Together.TogetherException)?.message ?: unreachable }
+            busy = false
+        }
+    }
+    val open = !busy && preview?.isFull != true
+    Section(stringResource(R.string.together_join_how), subtitle = stringResource(R.string.together_join_how_note)) {
+        MeloButton(stringResource(R.string.together_join_listen), modifier = Modifier.fillMaxWidth(), enabled = open, onClick = { join(true) })
+        MeloButton(stringResource(R.string.together_join_control), style = MeloButtonStyle.Tonal, modifier = Modifier.fillMaxWidth(), enabled = open, onClick = { join(false) })
+        MeloButton(stringResource(R.string.together_not_now), style = MeloButtonStyle.Text, modifier = Modifier.fillMaxWidth(), onClick = { TogetherInvite.handled() })
     }
     if (preview?.isFull == true) ErrorNote(stringResource(R.string.together_full))
 }
@@ -423,10 +456,8 @@ private fun RoomPage(model: MeloModel, room: Together.State) {
     )
     if (showQr) QrCode(webLink)
 
-    room.playback.track?.let { track ->
-        Section(stringResource(if (room.playback.isPlaying) R.string.together_now_playing else R.string.together_paused)) {
-            MeloGroupedList { TrackRow(track) }
-        }
+    if (room.following) MeloGroupedList {
+        ToggleRow(stringResource(R.string.together_listen_here), stringResource(R.string.together_listen_here_note), room.listenHere) { Together.setListenHere(it) }
     }
 
     Section(context.resources.getQuantityString(R.plurals.together_listeners, room.members.size, room.members.size)) {
@@ -492,9 +523,13 @@ private fun RoomPage(model: MeloModel, room: Together.State) {
             ToggleRow(stringResource(R.string.together_guests_queue), stringResource(R.string.together_guests_queue_note), room.guestsCanQueue) {
                 Together.setGuestsCanQueue(it)
             }
+            ToggleRow(stringResource(R.string.together_guests_control), stringResource(R.string.together_guests_control_note), !room.hostOnlyControl) {
+                Together.setGuestsControl(it)
+            }
             // Never below the phones already in the room.
             SizeRow(room.maxMembers, maxOf(Together.MIN_SIZE, room.members.size)) { Together.setMaxMembers(it) }
         }
+        if (NearbyRooms.supported(context)) VisibilityRow()
     }
 
     val others = room.members.filter { it.memberId != room.you?.memberId }
@@ -542,6 +577,7 @@ private fun statusLine(room: Together.State): String {
     return when {
         room.connection != Together.Connection.LIVE -> stringResource(R.string.together_reconnecting)
         room.isHost -> stringResource(R.string.together_you_host)
+        !room.listenHere -> stringResource(R.string.together_controlling, host)
         else -> stringResource(R.string.together_following, host)
     }
 }
@@ -560,6 +596,312 @@ private fun moveInHostQueue(model: MeloModel, id: String, by: Int) {
     val from = hostIndexOf(model, id) ?: return
     val to = from + by
     if (to > model.player.state.value.index) model.player.move(from, to)
+}
+
+// ----------------------------------------------------------------------------------- nearby --
+
+/** Rooms and people on phones close by. Searches while the page is open, once the permission is there. */
+@Composable
+private fun NearbySection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var searching by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<Int?>(null) }
+    var around by remember { mutableStateOf(NearbyFound()) }
+    var asking by remember { mutableStateOf<String?>(null) }
+    val rooms = remember { mutableStateMapOf<String, RoomListing>() }
+    val people = remember { mutableStateMapOf<BluetoothDevice, RoomListing>() }
+    fun search() {
+        problem = when {
+            !NearbyRooms.bluetoothOn(context) -> R.string.together_nearby_bluetooth_off
+            NearbyRooms.locationMissing(context) -> R.string.together_nearby_location_off
+            else -> null
+        }
+        searching = problem == null
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.values.all { it }) search() else problem = R.string.together_nearby_denied
+    }
+    LaunchedEffect(Unit) { if (NearbyRooms.allowed(context, NearbyRooms.scanPermissions)) search() }
+    LaunchedEffect(searching) {
+        if (!searching) return@LaunchedEffect
+        NearbyRooms.search(context).collect { around = it }
+        // The search ended by itself: Android refused it.
+        searching = false; problem = R.string.together_nearby_failed
+    }
+    // The beacon gives only a code; the server says what the room is, and whether it is still there.
+    LaunchedEffect(around.codes) {
+        rooms.keys.retainAll(around.codes)
+        while (around.codes.isNotEmpty()) {
+            around.codes.forEach { code ->
+                launch {
+                    Together.preview(RoomInvite(code)).onSuccess {
+                        rooms[code] = RoomListing(code, it.name, it.hostName, it.memberCount, it.maxMembers, it.isPlaying, it.trackTitle, it.trackArtist, it.thumbnailUrl)
+                    }.onFailure { rooms.remove(code) }
+                }
+            }
+            delay(NEARBY_REFRESH_MS)
+        }
+    }
+    // Someone who only plays music says who they are when asked, one phone at a time.
+    LaunchedEffect(around.people, asking) {
+        people.keys.retainAll(around.people)
+        while (asking == null && around.people.any { it !in people }) {
+            around.people.filter { it !in people }.forEach { device ->
+                NearbyDoor.card(context, device)?.takeIf { it.name.isNotBlank() }?.let {
+                    people[device] = RoomListing("", it.name, it.name, 1, isPlaying = true, trackTitle = it.title.ifBlank { null }, trackArtist = it.artist.ifBlank { null })
+                }
+            }
+            delay(NEARBY_REFRESH_MS)
+        }
+    }
+    Section(stringResource(R.string.together_nearby), subtitle = stringResource(R.string.together_nearby_note)) {
+        if (rooms.isNotEmpty() || people.isNotEmpty()) MeloGroupedList {
+            rooms.values.sortedBy(RoomListing::code).forEach { listing ->
+                RoomListingRow(listing) { TogetherInvite.offer(RoomInvite(listing.code)) }
+            }
+            people.entries.sortedBy { it.value.name }.forEach { (device, listing) ->
+                RoomListingRow(listing) {
+                    if (asking == null) scope.launch {
+                        asking = listing.name; problem = null
+                        val code = NearbyDoor.ask(context, device)
+                        asking = null
+                        if (code != null) TogetherInvite.offer(RoomInvite(code)) else problem = R.string.together_nearby_ask_refused
+                    }
+                }
+            }
+        }
+        if (searching) {
+            val line = asking?.let { stringResource(R.string.together_nearby_ask_waiting, it) }
+                ?: stringResource(R.string.together_nearby_searching).takeIf { rooms.isEmpty() && people.isEmpty() }
+            if (line != null) Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.secondaryLabel)
+        } else MeloButton(
+            text = stringResource(R.string.together_nearby_find), style = MeloButtonStyle.Tonal, modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                if (NearbyRooms.allowed(context, NearbyRooms.scanPermissions)) search() else permission.launch(NearbyRooms.scanPermissions)
+            },
+        )
+        problem?.let { ErrorNote(stringResource(it)) }
+    }
+}
+
+private const val NEARBY_REFRESH_MS = 10_000L
+private const val PREVIEW_RETRY_MS = 5_000L
+
+private val NearbyVisibility.title: Int get() = when (this) {
+    NearbyVisibility.NEVER -> R.string.together_visible_never
+    NearbyVisibility.IN_ROOM -> R.string.together_visible_room
+    NearbyVisibility.WHILE_PLAYING -> R.string.together_visible_playing
+}
+
+private val NearbyVisibility.note: Int get() = when (this) {
+    NearbyVisibility.NEVER -> R.string.together_visible_never_note
+    NearbyVisibility.IN_ROOM -> R.string.together_visible_room_note
+    NearbyVisibility.WHILE_PLAYING -> R.string.together_visible_playing_note
+}
+
+@Composable
+private fun visibilityOptions(text: (NearbyVisibility) -> Int): Map<String, String> =
+    NearbyVisibility.entries.associate { it.name to stringResource(text(it)) }
+
+/** Keeps the choice, by its name, then asks Android for what it needs, and only if it needs something. */
+@Composable
+private fun rememberVisibilityChoice(): (String) -> Unit {
+    val context = LocalContext.current
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { NearbyRooms.refresh() }
+    return { key ->
+        val option = NearbyVisibility.valueOf(key)
+        NearbyRooms.setVisibility(option)
+        val needed = NearbyRooms.permissionsFor(option)
+        if (!NearbyRooms.allowed(context, needed)) permission.launch(needed)
+    }
+}
+
+/** When the phones around see this one: a row like those in Settings, with their sheet of options. */
+@Composable
+private fun VisibilityRow() {
+    val context = LocalContext.current
+    val choice by NearbyRooms.visibility.collectAsState()
+    val visible by NearbyRooms.visible.collectAsState()
+    val choose = rememberVisibilityChoice()
+    val shown = choice ?: NearbyVisibility.NEVER
+    ThemeSelectorItem(
+        label = stringResource(R.string.together_nearby_visible),
+        description = stringResource(R.string.together_visible_question_note),
+        options = visibilityOptions { it.title }, details = visibilityOptions { it.note },
+        selectedKey = shown.name, onSelectionChanged = choose,
+        leadingIcon = { Icon(MeloIcons.Bluetooth, null, tint = MaterialTheme.colorScheme.secondary) },
+    )
+    when {
+        visible -> Text(stringResource(R.string.together_visible_now), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondaryLabel)
+        shown != NearbyVisibility.NEVER && !NearbyRooms.allowed(context, NearbyRooms.beaconPermissions) -> ErrorNote(stringResource(R.string.together_nearby_denied))
+    }
+}
+
+/** Whether this phone keeps to the room as closely as it can; in Settings and on the Together page. */
+@Composable
+internal fun TightSyncRow() {
+    val tight by Together.tightSync.collectAsState()
+    SwitchSettingItem(
+        title = stringResource(R.string.together_tight_sync), subtitle = stringResource(R.string.together_tight_sync_note),
+        checked = tight, onCheckedChange = Together::setTightSync,
+        leadingIcon = { Icon(MeloIcons.MusicNote, null, tint = MaterialTheme.colorScheme.secondary) },
+    )
+}
+
+/** Who gets in without asking the owner; in Settings and on the Together page. */
+@Composable
+internal fun NearbyLetInRow() {
+    if (!NearbyRooms.supported(LocalContext.current)) return
+    val choice by NearbyRooms.letIn.collectAsState()
+    ThemeSelectorItem(
+        label = stringResource(R.string.together_let_in),
+        description = stringResource(R.string.together_let_in_note),
+        options = mapOf(
+            NearbyLetIn.ASK.name to stringResource(R.string.together_let_in_ask),
+            NearbyLetIn.IN_CAR.name to stringResource(R.string.together_let_in_car),
+            NearbyLetIn.ALWAYS.name to stringResource(R.string.together_let_in_always),
+        ),
+        details = mapOf(
+            NearbyLetIn.IN_CAR.name to stringResource(R.string.together_let_in_car_note),
+            NearbyLetIn.ALWAYS.name to stringResource(R.string.together_let_in_always_note),
+        ),
+        selectedKey = choice.name, onSelectionChanged = { NearbyRooms.setLetIn(NearbyLetIn.valueOf(it)) },
+        leadingIcon = { Icon(MeloIcons.Person, null, tint = MaterialTheme.colorScheme.secondary) },
+    )
+}
+
+/** Asked on the first start after the welcome, until it is answered: whether the phones around may see this one. */
+@Composable
+fun NearbyQuestion() {
+    val context = LocalContext.current
+    val choice by NearbyRooms.visibility.collectAsState()
+    val welcomed by Onboarding.done.collectAsState()
+    var open by rememberSaveable { mutableStateOf(false) }
+    // Outside the sheet: Android's answer comes after the sheet has closed.
+    val choose = rememberVisibilityChoice()
+    LaunchedEffect(welcomed) {
+        val due = withContext(Dispatchers.IO) { !Onboarding.shouldShow(context) }
+        if (due && choice == null && NearbyRooms.supported(context) &&
+            !context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)) open = true
+    }
+    if (open) SettingsOptionsSheet(
+        title = stringResource(R.string.together_visible_question), note = stringResource(R.string.together_visible_question_note),
+        options = visibilityOptions { it.title }, details = visibilityOptions { it.note },
+        selectedKey = choice?.name.orEmpty(),
+        onSelect = { choose(it); open = false }, onDismiss = { open = false },
+    )
+}
+
+/** A room, or someone who plays music and can be asked ([device]). */
+private class Offer(val hostName: String, val song: String?, val code: String?, val device: BluetoothDevice?)
+
+/**
+ * While Melo is on screen it listens for rooms and people close by, once the permission is there, and
+ * offers to join each one once. The Together page lists them all, so the search rests while it is open.
+ */
+@Composable
+private fun NearbyOffer(search: Boolean) {
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    var offer by remember { mutableStateOf<Offer?>(null) }
+    var asking by remember { mutableStateOf<Job?>(null) }
+    var joining by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val refused = stringResource(R.string.together_nearby_ask_refused)
+    val unreachable = stringResource(R.string.together_unreachable)
+    val searching = search && offer == null
+    LaunchedEffect(searching) {
+        if (!searching || !NearbyRooms.supported(context)) return@LaunchedEffect
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            // Phones whose card was read already: their address changes now and then, so names count too.
+            val read = mutableSetOf<BluetoothDevice>()
+            while (true) {
+                if (NearbyRooms.allowed(context, NearbyRooms.scanPermissions) && NearbyRooms.bluetoothOn(context) && !Onboarding.shouldShow(context)) {
+                    // Each find is looked up before the next; a newer one meanwhile starts over.
+                    NearbyRooms.search(context, ScanSettings.SCAN_MODE_BALANCED).collectLatest { found ->
+                        found.codes.filter { it !in NearbyRooms.offered }.forEach { code ->
+                            val room = Together.preview(RoomInvite(code)).getOrNull() ?: return@forEach
+                            if (room.isFull) return@forEach
+                            NearbyRooms.offered += code
+                            offer = Offer(room.hostName, songLine(room.trackTitle, room.trackArtist), code, null)
+                            return@collectLatest
+                        }
+                        found.people.filter { it !in read }.forEach { device ->
+                            val card = NearbyDoor.card(context, device)?.takeIf { it.name.isNotBlank() } ?: return@forEach
+                            read += device
+                            if (!NearbyRooms.offered.add(card.name)) return@forEach
+                            offer = Offer(card.name, songLine(card.title, card.artist), null, device)
+                            return@collectLatest
+                        }
+                    }
+                }
+                delay(NEARBY_REFRESH_MS)
+            }
+        }
+    }
+    val now = offer ?: return
+    fun close() { asking?.cancel(); asking = null; problem = null; offer = null }
+    // Not in this composition's own scope: it goes away the moment the room is entered.
+    fun enter(listenHere: Boolean) {
+        problem = null
+        asking = NearbyRooms.scope.launch {
+            val code = now.code ?: NearbyDoor.ask(context, now.device!!)
+            if (code == null) { problem = refused; asking = null; return@launch }
+            NearbyRooms.offered += code
+            // From here on a closed sheet does not stop it halfway into the room.
+            asking = null; joining = true
+            Together.join(RoomInvite(code), listenHere)
+                .onSuccess { offer = null }
+                .onFailure { problem = (it as? Together.TogetherException)?.message ?: unreachable }
+            joining = false
+        }
+    }
+    NearbySheet(
+        title = stringResource(R.string.together_nearby_offer_title, now.hostName),
+        text = if (asking != null && now.code == null) stringResource(R.string.together_nearby_ask_waiting, now.hostName)
+            else listOfNotNull(stringResource(R.string.together_nearby_offer_note), now.song).joinToString("\n"),
+        onDismiss = ::close,
+    ) {
+        problem?.let { ErrorNote(it) }
+        val free = asking == null && !joining
+        MeloButton(stringResource(R.string.together_nearby_offer_listen), modifier = Modifier.fillMaxWidth(), enabled = free, onClick = { enter(true) })
+        MeloButton(stringResource(R.string.together_nearby_offer_control), style = MeloButtonStyle.Tonal, modifier = Modifier.fillMaxWidth(), enabled = free, onClick = { enter(false) })
+        MeloButton(stringResource(R.string.together_nearby_offer_no), style = MeloButtonStyle.Text, modifier = Modifier.fillMaxWidth(), onClick = ::close)
+    }
+}
+
+/** A question about someone close by, in the sheet Melo asks everything else in. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun NearbySheet(title: String, text: String, onDismiss: () -> Unit, choices: @Composable ColumnScope.() -> Unit) {
+    MeloBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = MeloLayout.PageGutter).padding(bottom = MeloLayout.Space6),
+            verticalArrangement = Arrangement.spacedBy(MeloLayout.Space3),
+        ) {
+            Hero(title = title, subtitle = text)
+            choices()
+        }
+    }
+}
+
+private fun songLine(title: String?, artist: String?): String? =
+    title?.takeIf(String::isNotBlank)?.let { listOfNotNull(it, artist?.takeIf(String::isNotBlank)).joinToString(" – ") }
+
+/** Someone close by asks to listen along, while Melo is on screen; the notification asks the same. */
+@Composable
+private fun NearbyAskDialog() {
+    val ask by NearbyDoor.asking.collectAsState()
+    val who = ask ?: return
+    NearbySheet(
+        title = stringResource(R.string.together_nearby_ask_title, who.name),
+        text = stringResource(R.string.together_nearby_ask_note),
+        onDismiss = { NearbyDoor.answer(false) },
+    ) {
+        MeloButton(stringResource(R.string.together_nearby_ask_yes), modifier = Modifier.fillMaxWidth(), onClick = { NearbyDoor.answer(true) })
+        MeloButton(stringResource(R.string.together_nearby_ask_no), style = MeloButtonStyle.Text, modifier = Modifier.fillMaxWidth(), onClick = { NearbyDoor.answer(false) })
+    }
 }
 
 // ------------------------------------------------------------------------------------- taps --

@@ -1,0 +1,4 @@
+<resources>
+    <!-- Debug builds of this fork carry their own name, so they are told apart from the official Melo. -->
+    <string name="app_name" translatable="false">Melo Jam</string>
+</resources>

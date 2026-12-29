@@ -425,6 +425,8 @@ private fun SettingsOverview(model: MeloModel, navController: NavHostController)
         CategoryRow(stringResource(R.string.settings_section_downloads), stringResource(R.string.settings_category_downloads_subtitle), MeloIcons.Download) { open("downloads") }
         CategoryRow(stringResource(R.string.settings_library_title), stringResource(R.string.settings_library_subtitle), MeloIcons.LibraryMusic) { open("library") }
         CategoryRow(stringResource(R.string.settings_car_title), stringResource(R.string.settings_car_subtitle), MeloIcons.Car) { open("car") }
+        NearbyLetInRow()
+        TightSyncRow()
     }
     SettingsSection(title = stringResource(R.string.settings_group_look), tone = `in`.melo.presentation.material.GoogleTone.TERTIARY) {
         CategoryRow(stringResource(R.string.settings_category_appearance_title), stringResource(R.string.settings_category_appearance_subtitle), MeloIcons.Palette) { open("appearance") }
@@ -466,7 +468,7 @@ private fun SettingsSearchResults(model: MeloModel, navController: NavHostContro
             LayoutSettings(model, navController)
             LockScreenSettings(model, navController)
             MiscSettings(model, navController)
-            SettingsSection(title = null) { LanguageItem(model) }
+            SettingsSection(title = null) { LanguageItem(model); NearbyLetInRow(); TightSyncRow() }
             StorageSettings(model, navController)
             DataSettings(model, navController)
             DiagnosticsSettings(model, navController)

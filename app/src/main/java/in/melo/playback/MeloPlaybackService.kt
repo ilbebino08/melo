@@ -93,6 +93,7 @@ class MeloPlaybackService : MediaLibraryService() {
     private var scrobbling: Scrobbling? = null
     private var listeningRecorder: ListeningRecorder? = null
     private var carLyrics: CarLyrics? = null
+    private val androidAuto = kotlinx.coroutines.flow.MutableStateFlow(false)
     private var upgrader: LosslessUpgrader? = null
     private var pickSwitcher: PickSwitcher? = null
     private var together: `in`.melo.together.TogetherSync? = null
@@ -361,12 +362,17 @@ class MeloPlaybackService : MediaLibraryService() {
         mediaSession = MediaLibrarySession.Builder(this, player, car).setSessionActivity(intent)
             .setBitmapLoader(covers).build().also(car::attach)
         carLyrics = CarLyrics(this, player, effectsScope).also { lyrics ->
-            car.onCarPresence = lyrics::setCarConnected
+            car.onCarPresence = { shown -> lyrics.setCarConnected(shown); androidAuto.value = shown }
             lyrics.start()
         }
         lockScreen = `in`.melo.lockscreen.LockScreenController(this, player, car, effectsScope).also { it.start() }
         // A Together room follows or publishes this player for as long as the service runs.
         `in`.melo.together.Together.init(this)
+        effectsScope.launch {
+            combine(androidAuto, CarBluetooth.connected(this@MeloPlaybackService), SettingsStore.get(this@MeloPlaybackService).settings) { auto, names, s ->
+                auto || s.screenOnCars.any { it in names }
+            }.collect { `in`.melo.together.NearbyRooms.inCar = it }
+        }
         together = `in`.melo.together.TogetherSync(this, effectsScope) { facade }.also { it.start() }
         // The home-screen widgets and the Quick Settings tile draw what the player last did.
         player.addListener(object : androidx.media3.common.Player.Listener {

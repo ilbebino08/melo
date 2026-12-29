@@ -48,10 +48,15 @@ object Onboarding {
     private const val PREFS = "melo_onboarding"
     private const val SEEN = "seen"
 
+    private val mutableDone = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** Turns true when the first-run screens end while the app is open. */
+    val done: kotlinx.coroutines.flow.StateFlow<Boolean> = mutableDone
+
     fun shouldShow(context: Context): Boolean =
         !context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(SEEN, false)
 
     fun markSeen(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(SEEN, true).apply()
+        mutableDone.value = true
     }
 }

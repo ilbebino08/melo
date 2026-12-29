@@ -741,6 +741,8 @@ fun MeloMain(model: MeloModel, pendingSharedLink: String? = null, onSharedLinkHa
     `in`.melo.presentation.components.onboarding.OnboardingHost { library ->
         navController.navigateToTopLevelSafely(if (library) Screen.Library.route else Screen.Home.route)
     }
+    // Once, after those: whether the phones around may see this one.
+    `in`.melo.presentation.screens.NearbyQuestion()
     `in`.melo.presentation.screens.LighterMeloOffer(currentRoute == Screen.Home.route, settings) {
         playerViewModel.updateSettings { it.copy(performanceMode = `in`.melo.data.preferences.AppSettings.PERFORMANCE_ON) }
     }
