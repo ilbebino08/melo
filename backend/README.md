@@ -130,7 +130,7 @@ matching Kotlin's naming keeps `@SerialName` off every field.
 |---|---|
 | `GET /healthz` | Render's health check. |
 | `GET /api/time` | `{"serverMs":…}` — a clock sample before the socket exists. |
-| `POST /api/parties` | Create a party and join it as host. Body: `userId`, `deviceId`, `displayName`, `avatarUrl?`, `name?`, `discoverable?`, `guestsCanQueue?`, `maxMembers?` (2–10), `code?` (bring a room back under its code; `409 code_taken` if in use). → `201` with `code`, `token`, `you`, `party`. Creation is capped per IP and by the service-wide party limit. |
+| `POST /api/parties` | Create a party and join it as host. Body: `userId`, `deviceId`, `displayName`, `avatarUrl?`, `name?`, `discoverable?`, `guestsCanQueue?`, `maxMembers?` (2–10), `flags?`, `roomFlags?`, `code?` (bring a room back under its code; `409 code_taken` if in use). → `201` with `code`, `token`, `you`, `party`. Creation is capped per IP and by the service-wide party limit. |
 | `POST /api/parties/{code}/join` | Same body. `404` unknown code, `409` full, `422` no identity. The code is normalised first, so lower case, spaces, and `O`/`I`/`L` typed for `0`/`1` all work. |
 | `GET /api/parties/{code}` | Full snapshot. Needs `Authorization: Bearer <token>`. |
 | `GET /api/parties/{code}/preview` | Who is in a room, for someone deciding whether to join: names, host, room name, count, and the song playing. No token. |
@@ -156,6 +156,8 @@ Client → server:
 {"type": "syncQueue"}                              // my queue copy is stale
 {"type": "report",  "positionMs": 42210, "isPlaying": true}
 {"type": "listening", "enabled": false}            // I only control, I play nothing
+{"type": "flags",     "flags": 0}                  // my reserved flags
+{"type": "roomFlags", "flags": 0}                  // the room's; host only
 {"type": "control", "action": "play",        "positionMs": 42000}
 {"type": "control", "action": "pause",       "positionMs": 42000}   // positionMs optional
 {"type": "control", "action": "seek",        "positionMs": 90000}   // required
@@ -229,6 +231,37 @@ is not greater than the last one they applied** — that is what makes two peopl
 hitting pause at the same moment settle instead of oscillate. A control is
 broadcast to the sender too, so the controlling device re-anchors off the same
 frame as everyone else rather than running on a state it predicted locally.
+
+### Room for later: version and flags
+
+As an IPv4 header keeps bits in reserve, the protocol has three fields of 32
+flags, each sent as one whole number:
+
+| Field | Where | Set by |
+|---|---|---|
+| `serverFlags` | snapshot | the server: what it can do |
+| `flags` of a member | every member | that device: `flags` in the create or join body, or a `flags` frame |
+| `flags` of the room | snapshot and `members` | the host: `roomFlags` in the create body, or a `roomFlags` frame |
+
+`serverFlags` so far: bit 0, the `listening` frame; bit 1, `queueRemove` and
+`queueMove` take a copy still to come first. No member or room flag is assigned
+yet. The names live in `protocol/flags.go`; list a new one here too.
+
+What keeps old and new working together:
+
+- An unassigned bit is sent as `0`, and a missing field reads as `0`. A snapshot
+  without `serverFlags` comes from a server older than all of this.
+- Ignore the bits you do not know. The server passes member and room flags on
+  untouched, so apps can use a new one without a new server.
+- A feature must still work when a device in the room lacks its flag.
+- A bit is never reused for something else.
+- Flags are claims by devices, not permissions: anything the server must enforce
+  needs a check of its own.
+
+A changed value broadcasts `members` alone; an unchanged or unusable one is
+ignored. A rejoin takes the flags of its own body, `0` when it has none, because
+the app may have been updated or replaced since. `protocol` in the snapshot is
+the generation, now `1`. It goes up only for a change old apps cannot ignore.
 
 ### The queue travels separately
 
@@ -387,6 +420,8 @@ party/party.go        Party, Member, PlaybackState — the sync rule, in-memory 
 protocol/protocol.go  Action and frame-type names
 main.go               REST routes, the socket loop, the heartbeat ticker
 main_test.go          REST endpoints and WebSocket integration tests
+protocol/flags.go     The protocol version and the reserved flags
+flags_test.go         Flags pass through, and unusable ones do no harm
 listening_test.go     The listening flag, and what a guest may control
 party/party_test.go   Capacity limits, queue limits, delta moves, step
 ```

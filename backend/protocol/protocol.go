@@ -26,6 +26,9 @@ const (
 	FrameReport    = "report"
 	// FrameListening says whether the sender plays the music or only controls it.
 	FrameListening = "listening"
+	// FrameFlags sets the sender's own flags, FrameRoomFlags the room's (host only).
+	FrameFlags     = "flags"
+	FrameRoomFlags = "roomFlags"
 )
 
 // Control actions
@@ -86,6 +89,9 @@ type JoinRequest struct {
 	// Code asks for a room under that code: a host bringing its room back
 	// after the server restarted.
 	Code *string `json:"code,omitempty"`
+	// Flags are the device's own; RoomFlags are only read when creating a room.
+	Flags     Flags `json:"flags,omitempty"`
+	RoomFlags Flags `json:"roomFlags,omitempty"`
 }
 
 // MaxRoomNameLength caps a room name, counted in characters.

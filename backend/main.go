@@ -351,6 +351,7 @@ func handleCreateParty(w http.ResponseWriter, r *http.Request) {
 	// A room is the host's: only the host moves the music, unless the create
 	// call lets the others add songs.
 	p.Name = req.RoomName()
+	p.Flags = req.RoomFlags
 	p.Discoverable = req.Discoverable != nil && *req.Discoverable
 	p.HostOnlyControl = true
 	p.GuestsCanQueue = req.GuestsCanQueue == nil || *req.GuestsCanQueue
@@ -369,6 +370,7 @@ func handleCreateParty(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "server_error", err.Error())
 		return
 	}
+	m.Flags = req.Flags
 	partyWire := p.ToWire()
 	youWire := m.ToWire()
 	token := m.Token
@@ -418,6 +420,8 @@ func handleJoinParty(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "server_error", err.Error())
 		return
 	}
+	// Also on a rejoin: the app may have been updated since.
+	m.Flags = req.Flags
 	partyWire := p.ToWire()
 	youWire := m.ToWire()
 	token := m.Token
@@ -990,6 +994,24 @@ func handleSocketFrame(p *party.Party, member *party.Member, sc *hub.SafeConn, f
 			hubInst.Broadcast(p.Code, membersFrame(p), "")
 		}
 
+	case protocol.FrameFlags:
+		if flags, ok := protocol.ParseFlags(frame["flags"]); ok && flags != member.Flags {
+			member.Flags = flags
+			hubInst.Broadcast(p.Code, membersFrame(p), "")
+		}
+
+	case protocol.FrameRoomFlags:
+		if !member.IsHost {
+			_ = sc.WriteJSON(map[string]interface{}{
+				"type": protocol.FrameError, "error": "host_only", "message": "Only the host can change the room.",
+			})
+			return
+		}
+		if flags, ok := protocol.ParseFlags(frame["flags"]); ok && flags != p.Flags {
+			p.Flags = flags
+			hubInst.Broadcast(p.Code, membersFrame(p), "")
+		}
+
 	case protocol.FrameControl:
 		if !p.SpendControlBudget(member) {
 			_ = sc.WriteJSON(map[string]interface{}{
@@ -1352,6 +1374,7 @@ func membersFrame(p *party.Party) map[string]interface{} {
 		"members":         membersList,
 		"maxMembers":      p.MaxMembers,
 		"hostOnlyControl": p.HostOnlyControl,
+		"flags":           p.Flags,
 		"guestsCanQueue":  p.GuestsCanQueue,
 		"serverMs":        clock.NowMs(),
 	}

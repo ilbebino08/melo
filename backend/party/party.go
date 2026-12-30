@@ -11,6 +11,7 @@ import (
 	"github.com/aarush-io/melo/backend/clock"
 	"github.com/aarush-io/melo/backend/codes"
 	"github.com/aarush-io/melo/backend/config"
+	"github.com/aarush-io/melo/backend/protocol"
 )
 
 // PartyError represents an error with an HTTP status code and wire error code.
@@ -547,6 +548,8 @@ type Member struct {
 	// Listening is false for a member that only controls the music. On until
 	// the device says otherwise, so an app that never does counts as listening.
 	Listening          bool    `json:"listening"`
+	// Flags are the device's own, kept for the apps and not read here.
+	Flags              protocol.Flags `json:"flags"`
 	ControlBudget      float64 `json:"-"`
 	ControlBudgetAtMs  int64   `json:"-"`
 	FrameBudget        float64 `json:"-"`
@@ -564,6 +567,7 @@ func (m *Member) ToWire() map[string]interface{} {
 		"joinedAtMs":  m.JoinedAtMs,
 		"lastSeenMs":  m.LastSeenMs,
 		"listening":   m.Listening,
+		"flags":       m.Flags,
 	}
 }
 
@@ -589,6 +593,8 @@ type Party struct {
 	// Discoverable rooms are listed by GET /api/parties; the rest are reached
 	// only through their code.
 	Discoverable bool
+	// Flags are the room's, set by its host for the apps and not read here.
+	Flags protocol.Flags
 	CreatedAtMs     int64
 	TouchedAtMs     int64
 	EmptySinceMs    *int64
@@ -900,6 +906,9 @@ func (p *Party) ToWire() map[string]interface{} {
 		"createdAtMs":     p.CreatedAtMs,
 		"maxMembers":      p.MaxMembers,
 		"hostOnlyControl": p.HostOnlyControl,
+		"flags":           p.Flags,
+		"protocol":        protocol.Version,
+		"serverFlags":     protocol.ServerFlags,
 		"guestsCanQueue":  p.GuestsCanQueue,
 		"name":            p.Name,
 		"discoverable":    p.Discoverable,
