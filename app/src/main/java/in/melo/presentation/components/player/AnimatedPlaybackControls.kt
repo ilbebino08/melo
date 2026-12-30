@@ -47,10 +47,13 @@ import androidx.compose.foundation.clickable
 /** Fixed controls preserve touch targets during rapid skips and respect reduced motion. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 /**
- * True while this phone listens in someone else's Melo Together room: skipping, seeking, shuffle and
- * repeat are the host's, so they are drawn faded.
+ * True while this phone listens in someone else's Melo Together room and may not control it: skipping
+ * and seeking are the host's, so they are drawn faded.
  */
 val LocalHostHoldsControls = androidx.compose.runtime.compositionLocalOf { false }
+
+/** True in any room someone else hosts: shuffle, repeat and autoplay stay the host's even when guests have control. */
+val LocalHostHoldsModes = androidx.compose.runtime.compositionLocalOf { false }
 
 /** How faded a control only the host can use is drawn. */
 internal const val HOST_ONLY_ALPHA = 0.38f

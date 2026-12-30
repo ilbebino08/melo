@@ -49,6 +49,7 @@ import `in`.melo.presentation.components.MaterialLoadingIndicator
 import `in`.melo.presentation.components.QueueDeck
 import `in`.melo.presentation.components.player.HOST_ONLY_ALPHA
 import `in`.melo.presentation.components.player.LocalHostHoldsControls
+import `in`.melo.presentation.components.player.LocalHostHoldsModes
 import `in`.melo.presentation.icons.MeloIcons
 import `in`.melo.presentation.icons.meloPainter
 
@@ -141,7 +142,7 @@ internal fun GooglePlayerToggles(
     modifier: Modifier = Modifier,
 ) {
     val queueOpen by remember { derivedStateOf { QueueDeck.shown >= 0.5f } }
-    val hostOnly = if (LocalHostHoldsControls.current) Modifier.graphicsLayer { alpha = HOST_ONLY_ALPHA } else Modifier
+    val hostOnly = if (LocalHostHoldsModes.current) Modifier.graphicsLayer { alpha = HOST_ONLY_ALPHA } else Modifier
     val shuffle = GoogleGroupItem(shuffleOn, !shuffleBusy, stringResource(R.string.queue_cd_toggle_shuffle_action), hostOnly, onShuffle) {
         Icon(meloPainter(R.drawable.rounded_shuffle_24), null)
     }

@@ -523,7 +523,8 @@ class PlayerViewModel(val model: MeloModel, private val scope: CoroutineScope) {
 
     fun playSongsShuffled(songsToPlay: List<Song>, queueName: String = "") {
         if (songsToPlay.isEmpty()) return
-        if (!model.player.state.value.shuffle) model.player.shuffle()
+        // Shuffle is the host's in a room: a listener's random pick only starts one song.
+        if (!inRoomAsListener() && !model.player.state.value.shuffle) model.player.shuffle()
         playSongs(songsToPlay, songsToPlay.random(), queueName)
     }
 
@@ -561,7 +562,7 @@ class PlayerViewModel(val model: MeloModel, private val scope: CoroutineScope) {
         val mayPlay = model.player.lateStarts.wait()
         withTracks(item) { tracks ->
             if (!mayPlay()) return@withTracks
-            if (model.player.state.value.shuffle) model.player.shuffle()
+            if (!inRoomAsListener() && model.player.state.value.shuffle) model.player.shuffle()
             playSongs(tracks.map { it.toSong() }, tracks.first().toSong(), item.title)
         }
     }
@@ -653,7 +654,7 @@ class PlayerViewModel(val model: MeloModel, private val scope: CoroutineScope) {
         val removed = state.queue[index]
         // A song added with Add to queue or Play next goes back into that section on Undo.
         val wasQueued = index in (state.index + 1)..(state.index + state.queuedCount)
-        model.player.removeAt(index)
+        if (!model.player.removeAt(index)) return
         undoJob?.cancel()
         mutableUi.update {
             it.copy(showQueueItemUndoBar = true, lastRemovedQueueSong = removed.toSong(), lastRemovedQueueIndex = index,
@@ -688,7 +689,8 @@ class PlayerViewModel(val model: MeloModel, private val scope: CoroutineScope) {
         dismissJob = scope.launch { delay(mutableUi.value.undoBarVisibleDuration); hideDismissUndoBar() }
     }
     fun undoDismissPlaylist() {
-        dismissed?.let { (queue, index, position) ->
+        // In a room the queue comes back by itself, and playing it again would start the song over for everyone.
+        if (!inRoomAsListener()) dismissed?.let { (queue, index, position) ->
             model.play(queue, index)
             scope.launch { delay(UNDO_SEEK_DELAY_MS); model.player.seek(position) }
         }

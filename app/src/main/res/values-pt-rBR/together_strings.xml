@@ -44,11 +44,13 @@
     <string name="together_you_marker">você</string>
     <string name="together_role_host">Anfitrião</string>
     <string name="together_role_listening">Ouvindo</string>
+    <string name="together_role_controlling">Só controla</string>
     <string name="together_role_away">Ausente</string>
     <string name="together_remove">Remover</string>
     <string name="together_up_next">A seguir</string>
     <string name="together_queue_host_note">Esta é a sua fila. As mudanças chegam a todos.</string>
     <string name="together_queue_guest_note">Use Adicionar à fila em qualquer lugar do Melo para adicionar uma música aqui.</string>
+    <string name="together_queue_control_note">Você pode gerenciar esta fila: toque em uma música para reproduzi-la, mova-a para cima ou remova-a. Use Adicionar à fila em qualquer lugar do Melo para adicionar mais.</string>
     <string name="together_queue_closed_note">Nesta sala só o anfitrião adiciona músicas.</string>
     <string name="together_queue_empty">Nada na fila ainda.</string>
     <string name="together_move_up">Mover para cima</string>
@@ -58,7 +60,7 @@
     <string name="together_reconnecting">Reconectando…</string>
     <string name="together_you_host">Você é o anfitrião. Todos ouvem o que você toca.</string>
     <string name="together_following">Ouvindo com %1$s</string>
-    <string name="together_host_controls">O anfitrião controla a música nesta sala.</string>
+    <string name="together_host_controls">Nesta sala, só o anfitrião pode fazer isso.</string>
     <string name="together_not_shareable">Esta música não pode ser compartilhada em uma sala.</string>
     <string name="together_added_to_room">Adicionada à fila da sala</string>
     <string name="together_queue_full">A fila da sala está cheia</string>
@@ -132,8 +134,8 @@
     <string name="together_listen_here">Ouvir também neste celular</string>
     <string name="together_listen_here_note">Desativado, este celular fica mudo e só controla a sala.</string>
     <string name="together_controlling">Você controla a música de %1$s</string>
-    <string name="together_guests_control">Convidados podem controlar a música</string>
-    <string name="together_guests_control_note">Tocar, pausar, pular e avançar pelos celulares deles</string>
+    <string name="together_guests_control">Convidados podem gerenciar a reprodução e a fila</string>
+    <string name="together_guests_control_note">Eles podem tocar, pausar, pular e mudar a posição, escolher músicas, adicionar, remover e reordenar. O modo aleatório e a repetição continuam com você.</string>
     <string name="together_nearby_offer_title">Ouvir com %1$s?</string>
     <string name="together_nearby_offer_note">Está por perto ouvindo música.</string>
     <string name="together_nearby_offer_listen">Entrar e ouvir</string>
@@ -148,4 +150,6 @@
     <string name="together_let_in_always_note">Qualquer pessoa por perto entra, até desconhecidos.</string>
     <string name="together_tight_sync">Sincronização extraprecisa</string>
     <string name="together_tight_sync_note">Em uma sala Together, corrige também as pequenas diferenças entre os celulares, acelerando ou desacelerando um pouco a música por alguns segundos. Ative em cada celular.</string>
+    <string name="together_tight_sync_alone">Não é necessário agora: ninguém mais na sala está ouvindo no próprio celular.</string>
+    <string name="together_tight_sync_control_only">Não é necessário agora: este celular só controla a sala e não toca música.</string>
 </resources>

@@ -2156,6 +2156,8 @@ class MeloModel(private val app: Application) : AndroidViewModel(app) {
      */
     fun playWithRadio(track: Music) {
         play(listOf(track), 0)
+        // What follows in a room is the room's queue.
+        if (`in`.melo.together.Together.state.value.following) return
         if (track.isLocalTrack || !online.value || !ui.settings.value.autoplaySimilarSongs) return
         upNextJob = viewModelScope.launch {
             try {
@@ -2636,8 +2638,8 @@ class MeloModel(private val app: Application) : AndroidViewModel(app) {
         radioAutoNoFreshSeedKey = null
         val tracks = withLocalFiles(queue)
         val selected = tracks.getOrNull(index)
-        // In a room the host picks the song; a listener's pick goes to the room's queue instead.
-        if (selected != null && `in`.melo.together.Together.queueFromListener(listOf(selected), playNext = false)) return
+        // In a room a listener's pick goes to the room: it plays there now, or joins its queue when the host picks the songs.
+        if (selected != null && `in`.melo.together.Together.pickFromListener(selected)) return
         if (selected != null && selected.isLocalTrack && selected.mediaUri == null) {
             mutableMessage.value = app.getString(`in`.melo.R.string.local_file_missing, selected.title); return
         }

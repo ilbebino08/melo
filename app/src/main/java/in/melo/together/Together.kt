@@ -34,6 +34,7 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -62,6 +63,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.random.Random
 
 /**
@@ -109,9 +111,12 @@ object Together {
         /** A listener in a room: the host drives this device's player. */
         val following: Boolean get() = inRoom && !isHost
         val host: RoomMember? get() = members.firstOrNull(RoomMember::isHost)
-        val canQueue: Boolean get() = isHost || guestsCanQueue
-        /** A listener the host lets move the music. */
+        val canQueue: Boolean get() = isHost || guestsCanQueue || canControl
+        /** A listener the host lets manage the music and the queue. */
         val canControl: Boolean get() = following && !hostOnlyControl
+        /** Whether a few milliseconds off the room can be heard: not with one phone playing. */
+        val syncMatters: Boolean get() =
+            if (isHost) members.any { it.memberId != you?.memberId && it.connected && it.listening } else listenHere
     }
 
     /** A line for the person using this phone: a string resource and what fills it in. */
@@ -189,15 +194,17 @@ object Together {
 
     // ----------------------------------------------------------------------------- membership --
 
-    suspend fun create(name: String, discoverable: Boolean, guestsCanQueue: Boolean, maxMembers: Int = DEFAULT_SIZE): Result<String> = membershipMutex.withLock {
+    /** With [guestsControl] the others manage the music and the queue too; by default not where anyone can walk in. */
+    suspend fun create(
+        name: String, discoverable: Boolean, guestsCanQueue: Boolean, maxMembers: Int = DEFAULT_SIZE, guestsControl: Boolean = !discoverable,
+    ): Result<String> = membershipMutex.withLock {
         runCatching {
             val server = server().ifBlank { throw TogetherException("no_server", "Set a Together server first.") }
             val request = request().copy(
                 name = name.trim().take(MAX_ROOM_NAME), discoverable = discoverable, guestsCanQueue = guestsCanQueue,
                 maxMembers = maxMembers.coerceIn(MIN_SIZE, MAX_SIZE),
             )
-            // Friends move the music too, unless anyone at all can walk in.
-            openControls = !discoverable
+            openControls = guestsControl
             keepListening(true)
             enter(server, post("$server/api/parties", json.encodeToString(JoinRequest.serializer(), request), null))
         }.onFailure(::remember)
@@ -318,25 +325,25 @@ object Together {
     /** One-line notices for the app to show. */
     val notices: SharedFlow<Notice> = mutableNotices.asSharedFlow()
 
-    /**
-     * Sends a listener's "add to queue" (or pick) to the room. True when this device follows a
-     * room, so the caller leaves its own queue alone; the host's player takes the songs from there.
-     */
     /** Songs this listener sent to the room's queue that the room has not shown yet. */
     @Volatile private var awaitingAdd: Set<String> = emptySet()
 
     /** Tells the person using this phone something about the room, through the app's message line. */
     fun notice(message: Int, vararg args: Any) { mutableNotices.tryEmit(Notice(message, args.toList())) }
 
+    /**
+     * Sends a listener's "add to queue" (or pick) to the room. True when this device follows a
+     * room, so the caller leaves its own queue alone; the host's player takes the songs from there.
+     */
     fun queueFromListener(tracks: List<`in`.melo.data.Music>, playNext: Boolean): Boolean {
         val room = mutableState.value
         if (!room.following) return false
         val shared = tracks.filter { TogetherSync.shareableId(it.id) }.map { TogetherSync.roomTrack(it) }
         when {
-            !room.guestsCanQueue -> notice(`in`.melo.R.string.together_host_controls)
+            !room.canQueue -> notice(`in`.melo.R.string.together_host_controls)
             shared.isEmpty() -> notice(`in`.melo.R.string.together_not_shareable)
             else -> {
-                val picks = shared.take(TogetherSync.MAX_QUEUE - 1)
+                val picks = fitRoomQueue(shared.take(TogetherSync.MAX_QUEUE - 1), 0, GUEST_QUEUE_BYTES, ::bytesOf).first
                 // Said once the room's queue shows them, so a refusal is never preceded by "added".
                 awaitingAdd = picks.mapTo(HashSet(), RoomTrack::videoId)
                 queueAdd(picks, playNext)
@@ -344,6 +351,184 @@ object Together {
         }
         return true
     }
+
+    /**
+     * A song a listener picked anywhere in the app: with the host's leave it plays now for the room,
+     * and what was waiting still follows; without it, it joins the queue. True when a room is followed.
+     */
+    fun pickFromListener(track: `in`.melo.data.Music): Boolean {
+        val room = mutableState.value
+        if (!room.following) return false
+        if (!room.canControl) return queueFromListener(listOf(track), playNext = false)
+        if (TogetherSync.shareableId(track.id)) playPicked(room, TogetherSync.roomTrack(track))
+        else notice(`in`.melo.R.string.together_not_shareable)
+        return true
+    }
+
+    // ----------------------------------------------------------------------- a listener's edits --
+
+    /*
+     * A listener with full control edits the room's queue; the host's player takes the edit from there
+     * (the host edits its own player instead). The server finds a song to remove or move by its id
+     * alone, from the top, played songs included, so an id the queue holds twice is edited by sending
+     * the new list. The edit also shows here at once: a second one made before the room answers must
+     * build on it.
+     */
+
+    /** The room, when this device may edit its queue now; says why when it may not. */
+    private fun editable(): State? {
+        val room = mutableState.value
+        if (!room.canControl) { notice(`in`.melo.R.string.together_host_controls); return null }
+        return room.takeIf { session != null }
+    }
+
+    private fun rowPlaying(room: State): Int = roomQueueIndexOf(room.queue, room.playback, room.playback.track?.videoId)
+
+    /** The row a listener means by [id]: the one at [index] while it still holds it, else the nearest one to come. */
+    private fun rowOf(room: State, id: String, index: Int?): Int {
+        val items = room.queue.items
+        if (index != null && items.getOrNull(index)?.videoId == id) return index
+        val next = rowPlaying(room) + 1
+        return (next until items.size).filter { items[it].videoId == id }.minByOrNull { abs(it - (index ?: next)) } ?: -1
+    }
+
+    /** Removes a song to come. [index] is its place in the room's queue, for a song that waits twice. */
+    fun queueRemove(id: String, index: Int? = null) {
+        val room = editable() ?: return
+        removeRow(room, rowOf(room, id, index))
+    }
+
+    /** Moves a song to come; both places are in the room's queue. */
+    fun queueMove(fromIndex: Int, toIndex: Int, id: String) {
+        val room = editable() ?: return
+        moveRow(room, rowOf(room, id, fromIndex), toIndex)
+    }
+
+    /** Empties what is still to come. */
+    fun queueClear() {
+        val room = editable() ?: return
+        val at = rowPlaying(room)
+        val track = room.playback.track
+        val left = if (at >= 0) room.queue.items.take(at + 1) else listOfNotNull(track)
+        if (at >= 0 && room.queue.items.size <= at + 1) return
+        // Without a place in the queue the server would drop every row, the played ones too.
+        if (at >= 0 && room.playback.queueIndex >= 0) control("queueClear") {} else setQueue(left, left.lastIndex)
+        showQueue(room, left)
+    }
+
+    /**
+     * Plays [track] for the whole room now: a song in the queue is jumped to (the one at [index] when
+     * it is there more than once), any other goes in after the current one first.
+     */
+    fun playNow(track: RoomTrack, index: Int? = null) {
+        val room = editable() ?: return
+        val row = rowOf(room, track.videoId, index)
+        if (row >= 0) jumpTo(room, row) else playPicked(room, track)
+    }
+
+    /*
+     * The same edits from this phone's own queue. Its rows are counted from the song playing here
+     * ([playingId]); the room's queue begins elsewhere. False when nothing was changed.
+     */
+
+    fun listenerRemoves(playingId: String?, offset: Int, id: String): Boolean {
+        val room = editable() ?: return false
+        return removeRow(room, roomRowOf(room.queue, room.playback, playingId, offset, id))
+    }
+
+    fun listenerMoves(playingId: String?, offset: Int, toOffset: Int, id: String): Boolean {
+        val room = editable() ?: return false
+        val row = roomRowOf(room.queue, room.playback, playingId, offset, id)
+        return moveRow(room, row, row + toOffset - offset)
+    }
+
+    fun listenerJumps(playingId: String?, offset: Int, id: String) {
+        val room = editable() ?: return
+        val row = roomRowOf(room.queue, room.playback, playingId, offset, id)
+        if (row >= 0) jumpTo(room, row)
+    }
+
+    fun listenerInserts(playingId: String?, offset: Int, tracks: List<`in`.melo.data.Music>, queued: Boolean) {
+        val room = editable() ?: return
+        val shared = tracks.filter { TogetherSync.shareableId(it.id) }.map { TogetherSync.roomTrack(it).copy(fromAutoplay = !queued) }
+        if (shared.isEmpty()) { notice(`in`.melo.R.string.together_not_shareable); return }
+        val at = rowPlaying(room)
+        if (at < 0) { queueAdd(shared, playNext = true); return }
+        val here = roomQueueIndexOf(room.queue, room.playback, playingId).takeIf { it >= 0 } ?: at
+        val items = room.queue.items.toMutableList()
+        items.addAll((here + offset).coerceIn(at + 1, items.size), shared)
+        if (replaceQueue(items, at) != null) showQueue(room, items)
+    }
+
+    /** Songs already played stay: only what is to come can go. */
+    private fun removeRow(room: State, row: Int): Boolean {
+        val at = rowPlaying(room)
+        val items = room.queue.items
+        if (row <= at || row !in items.indices) return false
+        val id = items[row].videoId
+        val left = items.filterIndexed { i, _ -> i != row }
+        if (items.count { it.videoId == id } == 1) control("queueRemove") { put("videoId", id) }
+        else if (replaceQueue(left, at) == null) return false
+        showQueue(room, left)
+        return true
+    }
+
+    private fun moveRow(room: State, from: Int, toIndex: Int): Boolean {
+        val at = rowPlaying(room)
+        val items = room.queue.items
+        if (from <= at || from !in items.indices) return false
+        val to = toIndex.coerceIn(at + 1, items.lastIndex)
+        if (to == from) return false
+        val id = items[from].videoId
+        val moved = items.toMutableList().apply { add(to, removeAt(from)) }
+        if (items.count { it.videoId == id } == 1) control("queueMove") {
+            put("fromIndex", from); put("toIndex", to); put("videoId", id)
+        } else if (replaceQueue(moved, at) == null) return false
+        showQueue(room, moved)
+        return true
+    }
+
+    private fun jumpTo(room: State, row: Int) = setTrack(room.queue.items[row], 0, true, row, null)
+
+    /**
+     * Puts [track] right after the current song and moves the room on to it. The queue goes first: a
+     * song the server does not find in its queue leaves the room without a place in it.
+     */
+    private fun playPicked(room: State, track: RoomTrack) {
+        if (session == null) return
+        val at = rowPlaying(room)
+        val items = room.queue.items
+        when {
+            track.videoId == room.playback.track?.videoId -> setTrack(track, 0, true, at.takeIf { it >= 0 }, null)
+            items.isEmpty() -> { setQueue(listOf(track), 0); setTrack(track, 0, true, 0, null) }
+            // No telling which rows are still to come: the host's player finds the song its place.
+            at < 0 -> setTrack(track, 0, true, null, null)
+            else -> {
+                val waiting = (at + 1 until items.size).firstOrNull { items[it].videoId == track.videoId }
+                val list = items.filterIndexed { i, _ -> i != waiting }.toMutableList().apply { add(at + 1, track) }
+                val sentAt = replaceQueue(list, at)
+                if (sentAt != null) showQueue(room, list)
+                setTrack(track, 0, true, sentAt?.plus(1), null)
+            }
+        }
+    }
+
+    /** Sends a whole new list, and answers where its current song went; null when it does not fit one message. */
+    private fun replaceQueue(items: List<RoomTrack>, at: Int): Int? {
+        val (fitted, place) = fitRoomQueue(items, at, GUEST_QUEUE_BYTES, ::bytesOf)
+        // Only played songs may be left out: the host would take a missing one to come for a removal.
+        if (at < 0 || fitted.size - place != items.size - at) { Log.w(TAG, "queue too long to send"); return null }
+        setQueue(fitted, place)
+        return place
+    }
+
+    /** Shows this device's edit of [room]'s queue before the room answers, unless the room changed it meanwhile. */
+    private fun showQueue(room: State, items: List<RoomTrack>) = mutableState.update {
+        if (it.queue === room.queue) it.copy(queue = it.queue.copy(items = items)) else it
+    }
+
+    /** What a song takes in a message, with the comma after it. */
+    internal fun bytesOf(track: RoomTrack): Int = json.encodeToString(RoomTrack.serializer(), track).toByteArray().size + 1
 
     // -------------------------------------------------------------------------------- controls --
 
@@ -373,15 +558,13 @@ object Together {
         put("playNext", playNext)
     }
 
-    fun queueRemove(id: String) = control("queueRemove") { put("videoId", id) }
-    fun queueMove(fromIndex: Int, toIndex: Int, id: String) = control("queueMove") {
-        put("fromIndex", fromIndex); put("toIndex", toIndex); put("videoId", id)
-    }
     fun kick(memberId: String) = control("kick") { put("memberId", memberId) }
     fun setGuestsCanQueue(enabled: Boolean) = control("setGuestsCanQueue") { put("enabled", enabled) }
     fun setMaxMembers(size: Int) = control("setMaxMembers") { put("maxMembers", size.coerceIn(MIN_SIZE, MAX_SIZE)) }
     /** Skips to the room's next song; a listener needs the host's leave, see [setGuestsControl]. */
     fun next() = control("next") {}
+    /** Goes back to the song before the current one in the room's queue, as [next] goes on. */
+    fun previous() = control("previous") {}
     fun setGuestsControl(enabled: Boolean) = control("setHostOnlyControl") { put("enabled", !enabled) }
     /** Makes another member the host; this device follows from then on. */
     fun setHost(memberId: String) = control("setHost") { put("memberId", memberId) }
@@ -396,6 +579,13 @@ object Together {
     fun setListenHere(enabled: Boolean) {
         keepListening(enabled)
         mutableState.update { it.copy(listenHere = enabled) }
+        sendListening()
+    }
+
+    /** Tells the room whether music comes out of this phone, for the host to know how close it must keep. A host's always does. */
+    private fun sendListening() {
+        val room = mutableState.value
+        send(buildJsonObject { put("type", "listening"); put("enabled", room.isHost || room.listenHere) })
     }
 
     private val mutableTightSync = MutableStateFlow(true)
@@ -416,9 +606,31 @@ object Together {
         put("type", "control"); put("action", action); body()
     })
 
+    /** Started undispatched, so frames leave in the order they were made: a new queue before the track that plays in it. */
     private fun send(frame: JsonObject) {
         val live = session ?: return
-        scope.launch { runCatching { live.send(Frame.Text(frame.toString())) }.onFailure { Log.w(TAG, "frame not sent") } }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { runCatching { live.send(Frame.Text(frame.toString())) }.onFailure { Log.w(TAG, "frame not sent") } }
+    }
+
+    // ------------------------------------------------------------------------------ the changes --
+
+    private val mutableChanges = MutableSharedFlow<RoomChange>(extraBufferCapacity = 64)
+    /** Every change of the room in order, none skipped as [state] may, with who made it: what a host's player answers to. */
+    internal val changes: SharedFlow<RoomChange> = mutableChanges.asSharedFlow()
+    /** The last playback and queue told, always of one version. */
+    private var told: Pair<RoomPlayback, RoomQueue>? = null
+    /** Who made a version of the queue. The queue frame does not say; the first state after it does. */
+    private var queueAuthor: Pair<Long, String?>? = null
+
+    /** The queue arrives before the state that goes with it, so a change is told once both are here. */
+    private fun tellChange() {
+        val playback = mutableState.value.playback
+        val queue = mutableState.value.queue
+        val before = told
+        if (before == null || playback.queueSeq != queue.seq) return
+        if (before.first.seq == playback.seq && before.second.seq == queue.seq) return
+        told = playback to queue
+        mutableChanges.tryEmit(RoomChange(before.first, before.second, playback, queue, queueAuthor?.takeIf { it.first == queue.seq }?.second))
     }
 
     // ---------------------------------------------------------------------------- the playhead --
@@ -567,6 +779,13 @@ object Together {
                     guestsCanQueue = party.guestsCanQueue, playback = party.playback, queue = party.queue,
                     connection = Connection.LIVE, error = null,
                 ) }
+                // A host whose player holds something else than the room says so again.
+                told = party.playback to RoomQueue()
+                queueAuthor = party.queue.seq to null
+                tellChange()
+                told = party.playback to party.queue
+                val listens = mutableState.value.let { it.isHost || it.listenHere }
+                if (!listens || mutableState.value.you?.listening == false) sendListening()
                 if (openControls && mutableState.value.isHost) { openControls = false; setGuestsControl(true) }
             }
             "pong" -> {
@@ -580,13 +799,16 @@ object Together {
                 // Older than what is applied: it says nothing.
                 if (playback.seq < mutableState.value.playback.seq) return
                 mutableState.update { it.copy(playback = playback) }
+                if (queueAuthor?.first != playback.queueSeq) queueAuthor = playback.queueSeq to playback.updatedBy
                 // Only the queue's version rides on the state; a mismatch means a queue frame was missed.
-                if (playback.queueSeq != mutableState.value.queue.seq) send(buildJsonObject { put("type", "syncQueue") })
+                if (playback.queueSeq != mutableState.value.queue.seq) askForQueue()
+                else tellChange()
             }
             "queue" -> {
                 val queue = frame["queue"]?.let { runCatching { json.decodeFromJsonElement(RoomQueue.serializer(), it) }.getOrNull() } ?: return
                 if (queue.seq < mutableState.value.queue.seq) return
                 mutableState.update { it.copy(queue = queue) }
+                tellChange()
                 if (awaitingAdd.isNotEmpty() && queue.items.any { it.videoId in awaitingAdd }) {
                     awaitingAdd = emptySet()
                     notice(`in`.melo.R.string.together_added_to_room)
@@ -621,6 +843,8 @@ object Together {
                 Log.w(TAG, "room refused a frame: $reason")
                 mutableState.update { it.copy(error = frame["message"]?.jsonPrimitive?.content) }
                 if (reason == "queue_full" || reason == "host_only") awaitingAdd = emptySet()
+                // An edit already shown here did not happen.
+                if (reason in REFUSED_EDITS) askForQueue()
                 when (reason) {
                     "queue_full" -> notice(`in`.melo.R.string.together_queue_full)
                     "host_only" -> notice(`in`.melo.R.string.together_host_controls)
@@ -637,6 +861,8 @@ object Together {
             }
         }
     }
+
+    private fun askForQueue() = send(buildJsonObject { put("type", "syncQueue") })
 
     /** Says who came, who went and who holds the room now, leaving out what this device did itself. */
     private fun announceChanges(before: State, members: List<RoomMember>) {
@@ -701,6 +927,10 @@ object Together {
     private const val REVIVE_RETRY_MS = 4_000L
     /** Refusals that may pass: the room is not back yet, or the server is still starting. */
     private val RETRY_REVIVE = setOf("no_such_party", "create_rate_limited", "server_full", "http_502", "http_503", "http_504")
+    /** Answers to a queue edit the server did not make. */
+    private val REFUSED_EDITS = setOf("not_found", "invalid_move", "no_upcoming", "host_only", "rate_limited")
+    /** The server closes the socket on a message over 16 KiB; this leaves room for what goes around the songs. */
+    private const val GUEST_QUEUE_BYTES = 15_500
     private const val PING_INTERVAL_MS = 5_000L
     private const val REPORT_INTERVAL_MS = 10_000L
     private const val END_GRACE_MS = 1_500L

@@ -44,11 +44,13 @@
     <string name="together_you_marker">du</string>
     <string name="together_role_host">Host</string>
     <string name="together_role_listening">Hört zu</string>
+    <string name="together_role_controlling">Steuert nur</string>
     <string name="together_role_away">Abwesend</string>
     <string name="together_remove">Entfernen</string>
     <string name="together_up_next">Als Nächstes</string>
     <string name="together_queue_host_note">Das ist deine Warteschlange. Änderungen erreichen alle.</string>
     <string name="together_queue_guest_note">Mit „Zur Warteschlange hinzufügen“ fügst du überall in Melo einen Song hier hinzu.</string>
+    <string name="together_queue_control_note">Du kannst diese Warteschlange verwalten: Tippe auf einen Song, um ihn abzuspielen, verschiebe ihn nach oben oder entferne ihn. Mit „Zur Warteschlange hinzufügen“ fügst du überall in Melo weitere hinzu.</string>
     <string name="together_queue_closed_note">In diesem Raum fügt nur der Host Songs hinzu.</string>
     <string name="together_queue_empty">Noch nichts in der Warteschlange.</string>
     <string name="together_move_up">Nach oben</string>
@@ -58,7 +60,7 @@
     <string name="together_reconnecting">Verbindung wird wiederhergestellt …</string>
     <string name="together_you_host">Du bist der Host. Alle hören, was du abspielst.</string>
     <string name="together_following">Hört mit %1$s</string>
-    <string name="together_host_controls">In diesem Raum steuert der Host die Musik.</string>
+    <string name="together_host_controls">Das kann in diesem Raum nur der Host.</string>
     <string name="together_not_shareable">Dieser Song kann in einem Raum nicht geteilt werden.</string>
     <string name="together_added_to_room">Zur Warteschlange des Raums hinzugefügt</string>
     <string name="together_queue_full">Die Warteschlange des Raums ist voll</string>
@@ -132,8 +134,8 @@
     <string name="together_listen_here">Auch auf diesem Handy hören</string>
     <string name="together_listen_here_note">Ausgeschaltet bleibt dieses Handy stumm und steuert nur den Raum.</string>
     <string name="together_controlling">Du steuerst die Musik von %1$s</string>
-    <string name="together_guests_control">Gäste können die Musik steuern</string>
-    <string name="together_guests_control_note">Wiedergabe, Pause, nächster Titel und Position von ihren Handys</string>
+    <string name="together_guests_control">Gäste können Wiedergabe und Warteschlange verwalten</string>
+    <string name="together_guests_control_note">Sie können abspielen, pausieren, überspringen und spulen, Songs auswählen, hinzufügen, entfernen und umsortieren. Zufallswiedergabe und Wiederholung bleiben bei dir.</string>
     <string name="together_nearby_offer_title">Mit %1$s mithören?</string>
     <string name="together_nearby_offer_note">Ganz in deiner Nähe läuft gerade Musik.</string>
     <string name="together_nearby_offer_listen">Beitreten und mithören</string>
@@ -148,4 +150,6 @@
     <string name="together_let_in_always_note">Jeder in der Nähe kommt herein, auch Fremde.</string>
     <string name="together_tight_sync">Besonders genaue Synchronisierung</string>
     <string name="together_tight_sync_note">Gleicht in einem Together-Raum auch kleine Abweichungen zwischen den Handys aus, indem die Musik einige Sekunden lang etwas schneller oder langsamer läuft. Auf jedem Handy einschalten.</string>
+    <string name="together_tight_sync_alone">Gerade nicht nötig: Niemand sonst im Raum hört auf dem eigenen Handy zu.</string>
+    <string name="together_tight_sync_control_only">Gerade nicht nötig: Dieses Handy steuert nur den Raum und spielt keine Musik.</string>
 </resources>

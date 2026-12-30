@@ -20,6 +20,7 @@ import `in`.melo.data.youtube.YTM_TRACK_PREFIX
 import `in`.melo.playback.isQueued
 import `in`.melo.playback.NormalizingAudioSink
 import `in`.melo.playback.StableSessionPlayer
+import `in`.melo.playback.WaitingSongs
 import `in`.melo.playback.musicOf
 import `in`.melo.playback.playableItem
 import kotlinx.coroutines.CoroutineScope
@@ -40,8 +41,8 @@ import kotlin.math.abs
  *
  * **On the host** the player is the truth. Its changes (track, queue, play, pause, seek) are
  * published, each pinned to the server instant it happened at, and a slow check re-anchors the room
- * when the host's own playback stalled. Songs a listener adds arrive in the room's queue and are put
- * into the host's player right after the song they follow.
+ * when the host's own playback stalled. What a listener changes in the room (its queue, its song, play,
+ * pause, seek) is made in the host's player too, see [planQueueEdits].
  *
  * **On a listener** the room is the truth. Its state is written straight to the deck underneath the
  * session player, so nothing this class does comes back to it as a command, while the listener's own
@@ -65,13 +66,13 @@ internal class TogetherSync(
     private var listening: StableSessionPlayer? = null
 
     // Host side: what was last sent, so nothing is sent twice before its echo lands.
-    private var sentQueue: List<String>? = null
-    /**
-     * Every song the host's own player has put in the room. A song in the room's queue that is not
-     * here came from a listener; one the host removed is here, so a stale queue frame cannot bring
-     * it back.
-     */
-    private val known = mutableSetOf<String>()
+    private var sentIds: List<String>? = null
+    /** The room's queue as the server last had it; null until this host has published. */
+    private var roomIds: List<String>? = null
+    /** The room may hold another queue than this player: compare again even when nothing changed here. */
+    private var queueDirty = false
+    /** Sent a second time because the room answered with something else, so not a third. */
+    private var resentIds: List<String>? = null
     private var sentTrackId: String? = null
     private var sentPlaying: Boolean? = null
     private var trackDirty = true
@@ -117,8 +118,9 @@ internal class TogetherSync(
                 .collect { onRole(it) }
         }
         scope.launch {
-            Together.state.map { it.queue.seq to it.playback.seq }.distinctUntilChanged().collect { onRoomChanged() }
+            Together.state.map { it.queue to it.playback.seq }.distinctUntilChanged().collect { reconcile() }
         }
+        scope.launch { Together.changes.collect { onHostChange(it) } }
     }
 
     fun stop() {
@@ -164,12 +166,6 @@ internal class TogetherSync(
         unhushJob = scope.launch { delay(UNHUSH_AFTER_MS); NormalizingAudioSink.silenced = false }
     }
 
-    private fun onRoomChanged() {
-        val room = Together.state.value
-        if (!room.inRoom) return
-        if (room.isHost) { adoptGuestAdditions(); applyGuestControl(room) } else reconcile()
-    }
-
     private fun deck(): Player? = session()?.current
 
     /**
@@ -200,6 +196,7 @@ internal class TogetherSync(
 
     private fun sentToRoom(room: Together.State, command: Int, playWhenReady: Boolean, positionMs: Long): Boolean {
         val at = Together.roomPositionMs() ?: room.playback.positionMs
+        val row = roomQueueIndexOf(room.queue, room.playback, room.playback.track?.videoId)
         when (command) {
             Player.COMMAND_PLAY_PAUSE -> when {
                 !playWhenReady -> Together.pause(at)
@@ -207,9 +204,12 @@ internal class TogetherSync(
                 room.playback.isPlaying -> return false
                 else -> { locallyPaused = false; Together.play(at, null) }
             }
-            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> Together.next()
-            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> Together.seek(0, null)
-            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM -> Together.seek(positionMs.coerceAtLeast(0), null)
+            // With no place in the queue for a moment, the server's next song would be the oldest one played.
+            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> if (row >= 0) Together.next()
+            // As on any player: back to the start of a song well under way, else to the one before.
+            Player.COMMAND_SEEK_TO_PREVIOUS -> if (row > 0 && at <= PREVIOUS_WITHIN_MS) Together.previous() else Together.seek(0, null)
+            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> if (row > 0) Together.previous() else Together.seek(0, null)
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD -> Together.seek(positionMs.coerceAtLeast(0), null)
             else -> return false
         }
         return true
@@ -228,9 +228,8 @@ internal class TogetherSync(
     // ------------------------------------------------------------------------------------ host --
 
     private fun resetHost() {
-        sentQueue = null; sentTrackId = null; sentPlaying = null
-        known.clear()
-        guestSeq = Together.state.value.playback.seq
+        sentIds = null; roomIds = null; resentIds = null; queueDirty = false
+        sentTrackId = null; sentPlaying = null
         trackDirty = true; seekDirty = false
         hostDrift.clear()
     }
@@ -244,31 +243,30 @@ internal class TogetherSync(
         val room = Together.state.value
         if (!room.isHost || room.connection != Together.Connection.LIVE) return
         val player = session() ?: return
-        val index = player.currentMediaItemIndex
         val current = player.currentMediaItem
         val position = player.currentPosition.coerceAtLeast(0)
         val playing = player.playWhenReady
         if (current == null || !shareable(current)) {
             // Off the catalogue (a file on this phone): nobody else can play it, so the room waits.
             if (sentPlaying != false) { Together.pause(Together.roomPositionMs() ?: 0); sentPlaying = false }
+            if (roomIds == null) roomIds = room.queue.items.map(RoomTrack::videoId)
             return
         }
-        val queue = buildList {
-            for (i in index until player.mediaItemCount) {
-                val item = player.getMediaItemAt(i)
-                if (shareable(item)) add(roomTrack(item))
-                if (size >= MAX_QUEUE) break
-            }
-        }
+        val (queue, at) = window(player)
         val ids = queue.map(RoomTrack::videoId)
-        if (ids != sentQueue && ids != room.queue.items.drop(room.queue.index.coerceAtLeast(0)).map(RoomTrack::videoId)) {
-            Together.setQueue(queue, 0)
-        }
-        sentQueue = ids
-        known += ids
+        val held = roomIds ?: room.queue.items.map(RoomTrack::videoId)
         val anchor = Together.serverNowMs()
-        if (trackDirty || sentTrackId != current.mediaId) {
-            Together.setTrack(roomTrack(current), position, playing, 0, anchor)
+        val newTrack = trackDirty || sentTrackId != current.mediaId
+        // The server fits a queue around the song the room is on. So the song goes first when the room's
+        // queue has it, which it does when the queue moves on; for a new list the queue must go first.
+        val inRoom = roomQueueIndexOf(room.queue, room.playback, current.mediaId)
+        if (newTrack && inRoom >= 0) Together.setTrack(roomTrack(current), position, playing, inRoom, anchor)
+        if ((queueDirty || ids != sentIds) && ids != held) Together.setQueue(queue, at)
+        roomIds = held
+        sentIds = ids
+        queueDirty = false
+        if (newTrack) {
+            if (inRoom < 0) Together.setTrack(roomTrack(current), position, playing, at, anchor)
             sentTrackId = current.mediaId; sentPlaying = playing
             trackDirty = false; seekDirty = false
             return
@@ -284,6 +282,24 @@ internal class TogetherSync(
         }
     }
 
+    /** The part of the queue the room gets: a few songs played, the current one and those after it, and where the current one is in it. */
+    private fun window(player: Player): Pair<List<RoomTrack>, Int> {
+        val index = player.currentMediaItemIndex
+        val played = ArrayDeque<RoomTrack>()
+        for (i in index - 1 downTo 0) {
+            if (played.size >= MAX_PLAYED) break
+            val item = player.getMediaItemAt(i)
+            if (shareable(item)) played.addFirst(roomTrack(item))
+        }
+        val coming = ArrayList<RoomTrack>()
+        for (i in index until player.mediaItemCount) {
+            if (coming.size >= MAX_QUEUE) break
+            val item = player.getMediaItemAt(i)
+            if (shareable(item)) coming += roomTrack(item)
+        }
+        return fitRoomQueue(played + coming, played.size, HOST_QUEUE_BYTES, Together::bytesOf)
+    }
+
     /**
      * Re-anchors the room when the host's own playback stalled (buffering, a blend that ran long),
      * since the room's clock ran on meanwhile and every listener would be ahead of the host.
@@ -291,7 +307,7 @@ internal class TogetherSync(
     private fun hostTick() {
         val room = Together.state.value
         if (room.connection != Together.Connection.LIVE || !room.clockSynced) return
-        if (sentQueue == null) { schedulePublish(); return }
+        if (roomIds == null) { schedulePublish(); return }
         val player = session() ?: return
         if (!player.playWhenReady || player.playbackState != Player.STATE_READY || !room.playback.isPlaying ||
             player.currentMediaItem?.mediaId != room.playback.track?.videoId) { hostDrift.clear(); return }
@@ -301,51 +317,100 @@ internal class TogetherSync(
         if (hostDrift.size < DRIFT_READINGS) return
         val drift = hostDrift.sorted()[DRIFT_READINGS / 2]
         hostDrift.clear()
-        if (abs(drift) > if (Together.tightSync.value) HOST_DRIFT_LIMIT_MS else HOST_LOOSE_LIMIT_MS) {
+        if (abs(drift) > if (Together.tightSync.value && room.syncMatters) HOST_DRIFT_LIMIT_MS else HOST_LOOSE_LIMIT_MS) {
             Log.i(TAG, "re-anchoring the room by ${drift}ms")
             Together.seek(actual, Together.serverNowMs())
         }
     }
 
-    /** Puts songs a listener added to the room's queue into the host's player, after the song they follow. */
-    private fun adoptGuestAdditions() {
+    /** The room changed: what a listener did is done in this host's player, whose own events then tell the room. */
+    private fun onHostChange(change: RoomChange) {
         val room = Together.state.value
-        if (sentQueue == null) return
-        val player = session() ?: return
-        val roomIds = room.queue.items.drop(room.queue.index.coerceAtLeast(0))
-        val added = roomIds.withIndex().filter { (_, track) -> track.videoId !in known }
-        if (added.isEmpty()) return
-        val deck = deck() ?: return
-        val start = player.currentMediaItemIndex.coerceAtLeast(0)
-        for ((position, track) in added) {
-            val before = roomIds.getOrNull(position - 1)?.videoId
-            var at = deck.mediaItemCount
-            if (before != null) {
-                for (i in start until deck.mediaItemCount) if (deck.getMediaItemAt(i).mediaId == before) { at = i + 1; break }
-            }
-            deck.addMediaItem(at.coerceIn(0, deck.mediaItemCount), playableItem(context, music(track), queued = true))
+        // Before the first publish the room still has another host's word, or an older one of this host.
+        if (!room.isHost || roomIds == null) return
+        val me = room.you?.memberId
+        if (change.queue.seq != change.queueBefore.seq) {
+            val byListener = change.queueBy != null && change.queueBy != me
+            if (byListener) applyGuestQueue(change)
+            roomIds = change.queue.items.map(RoomTrack::videoId)
+            settleQueue(byListener)
         }
-        known += added.map { it.value.videoId }
+        val by = change.playback.updatedBy
+        if (change.playback.seq != change.playbackBefore.seq && by != null && by != me) applyGuestControl(change)
+    }
+
+    /**
+     * Publishes again when the room was left with another queue than this player's: the songs past the
+     * window that a removal let in, or this host's own change that crossed a listener's.
+     */
+    private fun settleQueue(byListener: Boolean) {
+        val deck = deck()?.takeIf { it.mediaItemCount > 0 } ?: return
+        val ids = window(deck).first.map(RoomTrack::videoId)
+        if (ids == roomIds) { resentIds = null; return }
+        if (!byListener) {
+            if (ids == resentIds) return
+            resentIds = ids
+        }
+        queueDirty = true
         schedulePublish()
     }
 
-    /** The last state of the room this host's player has answered to. */
-    private var guestSeq = 0L
+    /** Makes a listener's change to the queue in this player, around the song playing. */
+    private fun applyGuestQueue(change: RoomChange) {
+        val deck = deck() ?: return
+        val first = if (deck.mediaItemCount == 0) 0 else deck.currentMediaItemIndex + 1
+        val after = upcomingOf(change.queue, change.playback)
+        val plan = planQueueEdits(
+            before = upcomingOf(change.queueBefore, change.playbackBefore).map(RoomTrack::videoId),
+            rows = (first until deck.mediaItemCount).map { deck.getMediaItemAt(it).mediaId },
+            after = after.map(RoomTrack::videoId),
+        )
+        if (plan.clear) {
+            // First, or the app's player would fill the queue again from the songs it holds back.
+            WaitingSongs.clear()
+            if (first < deck.mediaItemCount) deck.removeMediaItems(first, deck.mediaItemCount)
+            return
+        }
+        for (edit in plan.edits) when (edit) {
+            is QueueEdit.Remove -> deck.removeMediaItem(first + edit.at)
+            is QueueEdit.Move -> deck.moveMediaItem(first + edit.from, first + edit.to)
+            is QueueEdit.Insert -> after[edit.item].let {
+                deck.addMediaItem(first + edit.at, playableItem(context, music(it), queued = !it.fromAutoplay))
+            }
+        }
+    }
 
-    /** A listener moved the music: the host's player does it, and its own events then tell the room. */
-    private fun applyGuestControl(room: Together.State) {
-        val target = room.playback
-        if (target.seq == guestSeq) return
-        guestSeq = target.seq
-        if (sentQueue == null || target.updatedBy == null || target.updatedBy == room.you?.memberId) return
-        val player = session() ?: return
+    /** Moves the music as a listener did. The deck is written directly: the session's view of a queue just edited lags. */
+    private fun applyGuestControl(change: RoomChange) {
+        val deck = deck() ?: return
+        val target = change.playback
+        val before = change.playbackBefore
         val track = target.track ?: return
-        val want = Together.roomPositionMs()?.takeIf { target.isPlaying } ?: target.positionMs
-        if (player.currentMediaItem?.mediaId != track.videoId) {
-            val at = (player.currentMediaItemIndex + 1 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == track.videoId }
-            if (at != null) player.seekTo(at, want) else { trackDirty = true; schedulePublish(); return }
-        } else if (abs(player.currentPosition - want) > GUEST_SEEK_MS) player.seekTo(want)
-        if (player.playWhenReady != target.isPlaying) if (target.isPlaying) player.play() else player.pause()
+        val want = roomPositionAt(target, Together.serverNowMs()) ?: target.positionMs
+        val currentId = deck.currentMediaItem?.mediaId
+        val sameTrack = track.videoId == before.track?.videoId
+        val steps = (target.queueIndex - before.queueIndex)
+            .takeIf { target.queueSeq == before.queueSeq && target.queueIndex >= 0 && before.queueIndex >= 0 }
+        // Only a listener's own change of song moves this player: a pause that crossed this host's skip still names the old one.
+        val picked = !sameTrack || (steps != null && steps != 0)
+        if (picked && (currentId != track.videoId || sameTrack)) {
+            val ids = (0 until deck.mediaItemCount).map { deck.getMediaItemAt(it).mediaId }
+            val row = hostRowOf(ids, deck.currentMediaItemIndex, track.videoId, steps.takeIf { currentId == before.track?.videoId })
+                ?: (if (ids.isEmpty()) 0 else deck.currentMediaItemIndex + 1).also {
+                    deck.addMediaItem(it, playableItem(context, music(track), queued = true))
+                }
+            deck.seekTo(row, want)
+        } else if (currentId == track.videoId && abs(deck.currentPosition - want) > GUEST_SEEK_MS) deck.seekTo(want)
+        if (!picked && deck.currentMediaItem?.let(::shareable) == false) {
+            // A file only this phone has plays on, whatever was done to the song the room still shows: the room waits.
+            sentPlaying = null
+            schedulePublish()
+            return
+        }
+        // A seek says nothing of playing: it may have crossed this host's own pause.
+        if (!picked && target.isPlaying == before.isPlaying) return
+        if (target.isPlaying && (deck.playerError != null || deck.playbackState == Player.STATE_IDLE)) deck.prepare()
+        if (deck.playWhenReady != target.isPlaying) if (target.isPlaying) deck.play() else deck.pause()
     }
 
     // -------------------------------------------------------------------------------- listener --
@@ -404,9 +469,10 @@ internal class TogetherSync(
             val moved = anchor != lastAnchor
             lastAnchor = anchor
             // A control the host just made: everyone lands on it, not only those past the drift limit.
-            if (moved && abs(drift) > ALIGN_TOLERANCE_MS) { correct(deck, want, now); return }
+            if (moved && abs(drift) > if (room.syncMatters) ALIGN_TOLERANCE_MS else HOST_LOOSE_LIMIT_MS) { correct(deck, want, now); return }
         }
-        if (abs(drift) <= DRIFT_LIMIT_MS) { driftStrikes = 0; trim(deck, drift); return }
+        // Unheard, this phone only has to show about the right place.
+        if (abs(drift) <= if (room.syncMatters) DRIFT_LIMIT_MS else HOST_LOOSE_LIMIT_MS) { driftStrikes = 0; trim(room, deck, drift); return }
         if (now < driftCooldownUntilMs || ++driftStrikes < DRIFT_STRIKES) return
         Log.i(TAG, "correcting ${drift}ms of drift")
         driftStrikes = 0
@@ -418,8 +484,8 @@ internal class TogetherSync(
     private var trimJob: Job? = null
 
     /** Closes a small gap by playing a touch faster or slower for a moment: a seek would be heard as a skip. */
-    private fun trim(deck: Player, drift: Long) {
-        if (!Together.tightSync.value) { endTrim(); return }
+    private fun trim(room: Together.State, deck: Player, drift: Long) {
+        if (!Together.tightSync.value || !room.syncMatters) { endTrim(); return }
         // Still settling after a seek, already closing a gap, or a blend holds the speed.
         if (correctedAtMs != 0L || trimJob?.isActive == true || deck.playbackParameters.speed != 1f ||
             !deck.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) { smallDrift.clear(); return }
@@ -478,10 +544,14 @@ internal class TogetherSync(
         if (at < 0) return
         val want = room.queue.items.drop(at + 1)
         val current = deck.currentMediaItemIndex
-        val have = (current + 1 until deck.mediaItemCount).map { deck.getMediaItemAt(it).mediaId }
-        if (have == want.map(RoomTrack::videoId)) return
-        if (current + 1 < deck.mediaItemCount) deck.removeMediaItems(current + 1, deck.mediaItemCount)
-        deck.addMediaItems(want.map { playableItem(context, music(it), queued = !it.fromAutoplay) })
+        val first = current + 1
+        // The rows that already agree stay, with what is buffered of the next song.
+        var same = 0
+        while (same < want.size && first + same < deck.mediaItemCount && deck.getMediaItemAt(first + same).mediaId == want[same].videoId) same++
+        if (first + same < deck.mediaItemCount) deck.removeMediaItems(first + same, deck.mediaItemCount)
+        if (same < want.size) deck.addMediaItems(want.drop(same).map { playableItem(context, music(it), queued = !it.fromAutoplay) })
+        // Loaded before the room's queue came: without the songs played, "previous" would have nowhere to go.
+        if (current == 0 && at > 0) deck.addMediaItems(0, room.queue.items.take(at).map { playableItem(context, music(it), queued = false) })
     }
 
     companion object {
@@ -523,8 +593,16 @@ internal class TogetherSync(
             Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD,
             Player.COMMAND_SET_SHUFFLE_MODE, Player.COMMAND_SET_REPEAT_MODE,
         )
-        /** The current song and the 25 after it, the server's own limit. */
-        const val MAX_QUEUE = 26
+        /** The songs to come a room holds, the server's own limit. */
+        const val MAX_COMING = 25
+        /** The current song and those after it. */
+        const val MAX_QUEUE = MAX_COMING + 1
+        /** Songs already played that the room gets, for a listener to go back to. */
+        const val MAX_PLAYED = 10
+        /** The server closes the socket on a message over 16 KiB; a listener's edit of this list must still fit one. */
+        const val HOST_QUEUE_BYTES = 13_500
+        /** "Previous" goes to the song before only this early in the current one, as Media3 does. */
+        const val PREVIOUS_WITHIN_MS = 3_000L
 
         /** Whether another device can play this item: a catalogue track, not a file or an add-on row. */
         fun shareable(item: MediaItem): Boolean = shareableId(item.mediaId)
@@ -545,4 +623,172 @@ internal class TogetherSync(
             imageUrl = track.artwork, durationMs = (track.durationMs ?: 0).toInt(), album = track.album,
         )
     }
+}
+
+/** One change of the room, with what was there before it. Both sides pair a playback with the queue of its own version. */
+internal class RoomChange(
+    val playbackBefore: RoomPlayback,
+    val queueBefore: RoomQueue,
+    val playback: RoomPlayback,
+    val queue: RoomQueue,
+    /** The member who changed the queue, when it changed and that is known. */
+    val queueBy: String?,
+)
+
+/** The songs after the current one. */
+internal fun upcomingOf(queue: RoomQueue, playback: RoomPlayback): List<RoomTrack> =
+    queue.items.drop(roomQueueIndexOf(queue, playback, playback.track?.videoId) + 1)
+
+/**
+ * [items] cut to what one message carries, and where the current song ([at]) is then: the oldest
+ * songs played go first, the furthest to come only after them.
+ */
+internal fun fitRoomQueue(items: List<RoomTrack>, at: Int, maxBytes: Int, bytesOf: (RoomTrack) -> Int): Pair<List<RoomTrack>, Int> {
+    val sizes = items.map(bytesOf)
+    var total = sizes.sum()
+    var from = 0
+    while (total > maxBytes && from < at) total -= sizes[from++]
+    var to = items.size
+    while (total > maxBytes && to > at.coerceAtLeast(0) + 1) total -= sizes[--to]
+    return items.subList(from, to).toList() to at - from
+}
+
+/**
+ * The row of the room's queue behind a row of a listener's own, [offset] rows from the song [playingId]
+ * playing there and holding [id]. When the two differ just now, the nearest copy on that side; -1 for none.
+ */
+internal fun roomRowOf(queue: RoomQueue, playback: RoomPlayback, playingId: String?, offset: Int, id: String): Int {
+    val at = roomQueueIndexOf(queue, playback, playingId)
+    val row = at + offset
+    if (at >= 0 && queue.items.getOrNull(row)?.videoId == id) return row
+    return queue.items.indices.filter { queue.items[it].videoId == id && (it > at) == (offset > 0) }.minByOrNull { abs(it - row) } ?: -1
+}
+
+/**
+ * The row of the host's queue a listener moved the room to. [steps] rows of the room's queue away when
+ * known, which tells two copies of a song apart; the rows only this phone can play do not count.
+ */
+internal fun hostRowOf(ids: List<String>, current: Int, id: String, steps: Int?): Int? {
+    if (steps != null && steps != 0) {
+        val way = if (steps > 0) 1 else -1
+        var left = abs(steps)
+        var row = current
+        while (left > 0 && row + way in ids.indices) {
+            row += way
+            if (TogetherSync.shareableId(ids[row])) left--
+        }
+        if (left == 0 && ids[row] == id) return row
+    }
+    val next = (current + 1 until ids.size).firstOrNull { ids[it] == id }
+    val previous = (current - 1 downTo 0).firstOrNull { ids[it] == id }
+    return if (steps != null && steps < 0) previous ?: next else next ?: previous
+}
+
+/** One step in the host's queue; rows are counted from the one after the current song, each step after the last. */
+internal sealed interface QueueEdit {
+    data class Remove(val at: Int) : QueueEdit
+    /** [to] is the row's place once it has moved. */
+    data class Move(val from: Int, val to: Int) : QueueEdit
+    /** [item] is the song's place in the room's new list. */
+    data class Insert(val at: Int, val item: Int) : QueueEdit
+}
+
+/** What the host's queue has to go through; [clear] empties it whole, songs the room never saw included. */
+internal data class QueuePlan(val edits: List<QueueEdit> = emptyList(), val clear: Boolean = false)
+
+/**
+ * How to make in the host's queue the change a listener made in the room's. All three lists hold what
+ * follows the current song: the room's [before] and [after] the change, and the host's own [rows].
+ *
+ * The room only shows a window of the host's queue, and the host may have changed its own meanwhile.
+ * So only the difference between [before] and [after] is applied: rows the room does not know (files
+ * of this phone, songs past the window, what the host just added) keep their place, and a song the
+ * host just removed does not come back. A full room pushes songs off its end to take new ones in,
+ * [cap] being its size; those were not removed by anyone and stay too.
+ */
+internal fun planQueueEdits(before: List<String>, rows: List<String>, after: List<String>, cap: Int = TogetherSync.MAX_COMING): QueuePlan {
+    if (before == after) return QueuePlan()
+    // One song gone may be a plain removal; more at once is the queue being emptied.
+    if (after.isEmpty() && before.size > 1) return QueuePlan(clear = true)
+
+    val rowOf = inOrder(before, rows)
+    // Where each song of the new list was in the old one: in order first, then those that moved; -1 is a new one.
+    val origin = inOrder(after, before)
+    val stays = BooleanArray(before.size)
+    origin.forEach { if (it >= 0) stays[it] = true }
+    for (i in after.indices) if (origin[i] < 0) {
+        val from = before.indices.firstOrNull { !stays[it] && before[it] == after[i] } ?: continue
+        origin[i] = from
+        stays[from] = true
+    }
+
+    var end = before.size
+    if (after.size >= cap) {
+        var added = origin.count { it < 0 }
+        while (added > 0 && end > 0 && !stays[end - 1]) { end--; added-- }
+    }
+    val known = rowOf.filterTo(HashSet<Int>()) { it >= 0 }
+    val goes = HashSet<Int>()
+    for (i in 0 until end) if (!stays[i]) {
+        // A row the host moved meanwhile is out of order, but still near the front.
+        val row = rowOf[i].takeIf { it >= 0 }
+            ?: rows.indices.take(before.size).firstOrNull { it !in known && it !in goes && rows[it] == before[i] } ?: continue
+        goes += row
+    }
+
+    // The queue to end with: old rows by their number, new songs as -1 - (place in the new list).
+    val target = rows.indices.filterTo(ArrayList<Int>()) { it !in goes }
+    val kept = origin.filter { it >= 0 }.map { rowOf[it] }.filter { it >= 0 }
+    val places = kept.toHashSet().let { shown -> target.indices.filter { target[it] in shown } }
+    places.forEachIndexed { i, place -> target[place] = kept[i] }
+    var previous: Int? = null
+    for (i in after.indices) {
+        if (origin[i] < 0) {
+            target.add(previous?.let { target.indexOf(it) + 1 } ?: 0, -1 - i)
+            previous = -1 - i
+        } else rowOf[origin[i]].let { if (it >= 0) previous = it }
+    }
+
+    val edits = ArrayList<QueueEdit>()
+    val now = rows.indices.toMutableList()
+    for (row in goes.sortedDescending()) { edits += QueueEdit.Remove(row); now.removeAt(row) }
+    for (i in target.indices) {
+        val want = target[i]
+        when {
+            want < 0 -> { edits += QueueEdit.Insert(i, -1 - want); now.add(i, want) }
+            now[i] == want -> Unit
+            // The row here goes further down: one move, instead of one for every row it passes.
+            now[i + 1] == want -> {
+                val row = now.removeAt(i)
+                val place = target.indexOf(row)
+                // The new songs in between are not there yet.
+                val to = (0 until place).count { it < i || target[it] >= 0 }
+                edits += QueueEdit.Move(i, to)
+                now.add(to, row)
+            }
+            else -> {
+                val from = now.indexOf(want)
+                edits += QueueEdit.Move(from, i)
+                now.add(i, now.removeAt(from))
+            }
+        }
+    }
+    return QueuePlan(edits)
+}
+
+/** For each of [ids] its place in [within], over the longest run of them found there in the same order; -1 for the others. */
+private fun inOrder(ids: List<String>, within: List<String>): IntArray {
+    val best = Array(ids.size + 1) { IntArray(within.size + 1) }
+    for (i in ids.indices.reversed()) for (j in within.indices.reversed()) {
+        best[i][j] = if (ids[i] == within[j]) best[i + 1][j + 1] + 1 else maxOf(best[i + 1][j], best[i][j + 1])
+    }
+    val found = IntArray(ids.size) { -1 }
+    var i = 0
+    var j = 0
+    while (i < ids.size && j < within.size) when {
+        ids[i] == within[j] -> found[i++] = j++
+        best[i + 1][j] >= best[i][j + 1] -> i++
+        else -> j++
+    }
+    return found
 }

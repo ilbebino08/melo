@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Melo Together: "Guests can manage playback and the queue" lets everyone in the room pick what plays, go back a song, and add, remove, reorder or clear what comes next. It is also offered when you create a room. Shuffle and repeat stay with the host.
+- Melo Together: extra precise sync rests while nobody else in the room is listening. Members who only control the music are shown as such.
+- The next cover no longer shows blank patches while it mixes in: the current one stays whole until it has loaded.
+- Transparent pictures used as playlist covers, or saved into songs, get a white background instead of a black one.
+
 ## Melo 1.7.0
 
 ### Lock screen player

@@ -66,6 +66,7 @@ import `in`.melo.R
 import `in`.melo.presentation.components.BufferingGlyph
 import `in`.melo.presentation.components.QueueDeck
 import `in`.melo.presentation.components.player.LocalHostHoldsControls
+import `in`.melo.presentation.components.player.LocalHostHoldsModes
 import `in`.melo.presentation.components.player.MorphPart
 import `in`.melo.presentation.components.player.lyricsMorphPlayer
 import `in`.melo.presentation.icons.MeloIcons
@@ -391,7 +392,7 @@ internal fun BrutalPlayerToggles(
     modifier: Modifier = Modifier,
 ) {
     val forQueue by remember { derivedStateOf { QueueDeck.shown >= 0.5f } }
-    val hostOnly = LocalHostHoldsControls.current
+    val hostOnly = LocalHostHoldsModes.current
     val icon = Modifier.size(24.dp)
     val shuffle: @Composable RowScope.() -> Unit = {
         BrutalToggle(shuffleOn, stringResource(R.string.queue_cd_toggle_shuffle_action), { if (!shuffleBusy) onShuffle() }, hostOnly) {

@@ -44,11 +44,13 @@
     <string name="together_you_marker">you</string>
     <string name="together_role_host">Host</string>
     <string name="together_role_listening">Listening</string>
+    <string name="together_role_controlling">Only controlling</string>
     <string name="together_role_away">Away</string>
     <string name="together_remove">Remove</string>
     <string name="together_up_next">Up next</string>
     <string name="together_queue_host_note">This is your queue. Changes reach everyone.</string>
     <string name="together_queue_guest_note">Use Add to queue anywhere in Melo to add a song here.</string>
+    <string name="together_queue_control_note">You can manage this queue: tap a song to play it, move it up or remove it. Use Add to queue anywhere in Melo to add more.</string>
     <string name="together_queue_closed_note">Only the host adds songs in this room.</string>
     <string name="together_queue_empty">Nothing queued yet.</string>
     <string name="together_move_up">Move up</string>
@@ -58,7 +60,7 @@
     <string name="together_reconnecting">Reconnecting…</string>
     <string name="together_you_host">You’re the host. Everyone hears what you play.</string>
     <string name="together_following">Listening with %1$s</string>
-    <string name="together_host_controls">The host controls the music in this room.</string>
+    <string name="together_host_controls">Only the host can do that in this room.</string>
     <string name="together_not_shareable">This song can’t be shared in a room.</string>
     <string name="together_added_to_room">Added to the room’s queue</string>
     <string name="together_queue_full">The room’s queue is full</string>
@@ -132,8 +134,8 @@
     <string name="together_listen_here">Listen on this phone too</string>
     <string name="together_listen_here_note">Off, this phone stays silent and only controls the room.</string>
     <string name="together_controlling">Controlling %1$s’s music</string>
-    <string name="together_guests_control">Guests can control the music</string>
-    <string name="together_guests_control_note">Play, pause, skip and seek from their phones</string>
+    <string name="together_guests_control">Guests can manage playback and the queue</string>
+    <string name="together_guests_control_note">They play, pause, skip and seek, choose songs, and add, remove or reorder them. Shuffle and repeat stay with you.</string>
     <string name="together_nearby_offer_title">Listen along with %1$s?</string>
     <string name="together_nearby_offer_note">They are close by and playing music.</string>
     <string name="together_nearby_offer_listen">Join and listen</string>
@@ -148,4 +150,6 @@
     <string name="together_let_in_always_note">Anyone close by gets in, strangers too.</string>
     <string name="together_tight_sync">Extra precise sync</string>
     <string name="together_tight_sync_note">In a Together room, also closes small gaps between phones by slightly speeding the music up or slowing it down for a few seconds. Turn it on on every phone.</string>
+    <string name="together_tight_sync_alone">Not needed right now: nobody else in the room is listening on their own phone.</string>
+    <string name="together_tight_sync_control_only">Not needed right now: this phone only controls the room and plays no music.</string>
 </resources>

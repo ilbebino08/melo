@@ -492,11 +492,12 @@ fun FullPlayerContent(
         }
     }
 
-    // Melo Together: a listener's skip, seek, shuffle and repeat belong to the host.
+    // Melo Together: shuffle and repeat are always the host's; skip and seek too, unless guests have control.
     val togetherListening by `in`.melo.together.Together.state.collectAsStateWithLifecycle()
-    val hostHoldsControls = togetherListening.following
+    val hostHoldsModes = togetherListening.following
+    val hostHoldsControls = hostHoldsModes && !togetherListening.canControl
 
-    val roomHost = togetherListening.host?.displayName?.takeIf { hostHoldsControls }
+    val roomHost = togetherListening.host?.displayName?.takeIf { hostHoldsModes }
     val playerProgressSection: @Composable () -> Unit = {
         CompositionLocalProvider(LocalHostHoldsControls provides hostHoldsControls) {
         Box(Modifier.graphicsLayer { alpha = if (hostHoldsControls && !brutal) HOST_ONLY_ALPHA else 1f }) {
@@ -544,7 +545,10 @@ fun FullPlayerContent(
 
     val controlsSection: @Composable () -> Unit = {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            androidx.compose.runtime.CompositionLocalProvider(LocalHostHoldsControls provides hostHoldsControls) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalHostHoldsControls provides hostHoldsControls,
+                LocalHostHoldsModes provides hostHoldsModes,
+            ) {
             FullPlayerControlsSection(
                 loadingTweaks = loadingTweaks,
                 isSheetDragGestureActive = isSheetDragGestureActive,

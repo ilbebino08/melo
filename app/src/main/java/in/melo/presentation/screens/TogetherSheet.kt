@@ -201,6 +201,9 @@ private fun StartPage() {
     var roomName by rememberSaveable { mutableStateOf("") }
     var discoverable by rememberSaveable { mutableStateOf(false) }
     var guestsQueue by rememberSaveable { mutableStateOf(true) }
+    // Friends manage the music too, unless anyone at all can walk in; until the person decides.
+    var controlChoice by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val guestsControl = controlChoice ?: !discoverable
     var size by rememberSaveable { mutableStateOf(Together.DEFAULT_SIZE) }
     var code by rememberSaveable { mutableStateOf("") }
     var server by rememberSaveable { mutableStateOf(Together.server()) }
@@ -231,7 +234,9 @@ private fun StartPage() {
         )
         MeloGroupedList {
             ToggleRow(stringResource(R.string.together_discoverable), stringResource(R.string.together_discoverable_note), discoverable) { discoverable = it }
-            ToggleRow(stringResource(R.string.together_guests_queue), stringResource(R.string.together_guests_queue_note), guestsQueue) { guestsQueue = it }
+            ToggleRow(stringResource(R.string.together_guests_control), stringResource(R.string.together_guests_control_note), guestsControl) { controlChoice = it }
+            // Managing the queue includes adding to it.
+            if (!guestsControl) ToggleRow(stringResource(R.string.together_guests_queue), stringResource(R.string.together_guests_queue_note), guestsQueue) { guestsQueue = it }
             SizeRow(size, Together.MIN_SIZE) { size = it }
         }
         MeloButton(
@@ -244,7 +249,7 @@ private fun StartPage() {
                 busy = true; error = null
                 Together.setNickname(nickname)
                 scope.launch {
-                    Together.create(roomName.ifBlank { defaultRoomName }, discoverable, guestsQueue, size)
+                    Together.create(roomName.ifBlank { defaultRoomName }, discoverable, guestsQueue, size, guestsControl)
                         .onFailure { error = it.message ?: unreachable }
                     busy = false
                 }
@@ -477,8 +482,9 @@ private fun RoomPage(model: MeloModel, room: Together.State) {
                         Text(
                             stringResource(when {
                                 member.isHost -> R.string.together_role_host
-                                member.connected -> R.string.together_role_listening
-                                else -> R.string.together_role_away
+                                !member.connected -> R.string.together_role_away
+                                member.listening -> R.string.together_role_listening
+                                else -> R.string.together_role_controlling
                             }),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondaryLabel,
                         )
@@ -501,30 +507,53 @@ private fun RoomPage(model: MeloModel, room: Together.State) {
     }
 
     val at = `in`.melo.together.roomQueueIndexOf(room.queue, room.playback, room.playback.track?.videoId)
-    val upNext = if (at >= 0) room.queue.items.drop(at + 1) else room.queue.items
+    // The room's queue also keeps the songs before this one; [firstNext] turns a row back into its place there.
+    val firstNext = at + 1
+    val upNext = room.queue.items.drop(firstNext)
+    val guestEdits = !room.isHost && room.canControl
     Section(stringResource(R.string.together_up_next), subtitle = stringResource(
-        when { room.isHost -> R.string.together_queue_host_note; room.guestsCanQueue -> R.string.together_queue_guest_note; else -> R.string.together_queue_closed_note },
+        when {
+            room.isHost -> R.string.together_queue_host_note
+            guestEdits -> R.string.together_queue_control_note
+            room.canQueue -> R.string.together_queue_guest_note
+            else -> R.string.together_queue_closed_note
+        },
     )) {
         if (upNext.isEmpty()) {
             Text(stringResource(R.string.together_queue_empty), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.secondaryLabel)
-        } else MeloGroupedList {
-            upNext.forEachIndexed { index, track ->
-                TrackRow(
-                    track,
-                    onMoveUp = if (room.isHost && index > 0) ({ moveInHostQueue(model, track.videoId, -1) }) else null,
-                    onRemove = if (room.isHost) ({ removeFromHostQueue(model, track.videoId) }) else null,
-                )
+        } else {
+            MeloGroupedList {
+                upNext.forEachIndexed { index, track ->
+                    val place = firstNext + index
+                    TrackRow(
+                        track,
+                        onClick = if (guestEdits) ({ Together.playNow(track, place) }) else null,
+                        onMoveUp = when {
+                            index == 0 -> null
+                            room.isHost -> ({ moveInHostQueue(model, track.videoId, -1) })
+                            guestEdits -> ({ Together.queueMove(place, place - 1, track.videoId) })
+                            else -> null
+                        },
+                        onRemove = when {
+                            room.isHost -> ({ removeFromHostQueue(model, track.videoId) })
+                            guestEdits -> ({ Together.queueRemove(track.videoId, place) })
+                            else -> null
+                        },
+                    )
+                }
             }
+            if (room.isHost || guestEdits) ClearQueue { if (room.isHost) model.player.clearExceptCurrent() else Together.queueClear() }
         }
     }
 
     if (room.isHost) {
         MeloGroupedList {
-            ToggleRow(stringResource(R.string.together_guests_queue), stringResource(R.string.together_guests_queue_note), room.guestsCanQueue) {
-                Together.setGuestsCanQueue(it)
-            }
             ToggleRow(stringResource(R.string.together_guests_control), stringResource(R.string.together_guests_control_note), !room.hostOnlyControl) {
                 Together.setGuestsControl(it)
+            }
+            // Managing the queue includes adding to it.
+            if (room.hostOnlyControl) ToggleRow(stringResource(R.string.together_guests_queue), stringResource(R.string.together_guests_queue_note), room.guestsCanQueue) {
+                Together.setGuestsCanQueue(it)
             }
             // Never below the phones already in the room.
             SizeRow(room.maxMembers, maxOf(Together.MIN_SIZE, room.members.size)) { Together.setMaxMembers(it) }
@@ -568,6 +597,25 @@ private fun RoomPage(model: MeloModel, room: Together.State) {
     } else {
         MeloButton(stringResource(R.string.together_leave), style = MeloButtonStyle.Tonal, modifier = Modifier.fillMaxWidth(),
             onClick = { scope.launch { Together.leave() } })
+    }
+}
+
+/** Empties the room's queue for everyone, so it asks first, as the player's queue does. */
+@Composable
+private fun ClearQueue(onClear: () -> Unit) {
+    var confirm by remember { mutableStateOf(false) }
+    if (confirm) Text(stringResource(R.string.queue_dialog_clear_queue_message), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.label)
+    Row(horizontalArrangement = Arrangement.spacedBy(MeloLayout.Space2)) {
+        Text(
+            stringResource(R.string.queue_action_clear_queue),
+            style = MaterialTheme.typography.labelLarge, color = if (confirm) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.clip(MeloLayout.PillShape).clickable { if (confirm) { confirm = false; onClear() } else confirm = true }.padding(MeloLayout.Space2),
+        )
+        if (confirm) Text(
+            stringResource(R.string.together_not_now),
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.clip(MeloLayout.PillShape).clickable { confirm = false }.padding(MeloLayout.Space2),
+        )
     }
 }
 
@@ -742,9 +790,17 @@ private fun VisibilityRow() {
 @Composable
 internal fun TightSyncRow() {
     val tight by Together.tightSync.collectAsState()
+    val room by Together.state.collectAsState()
+    // In a room with nothing to keep in step with, the switch rests and says why.
+    val useful = !room.inRoom || room.syncMatters
     SwitchSettingItem(
-        title = stringResource(R.string.together_tight_sync), subtitle = stringResource(R.string.together_tight_sync_note),
-        checked = tight, onCheckedChange = Together::setTightSync,
+        title = stringResource(R.string.together_tight_sync),
+        subtitle = stringResource(when {
+            useful -> R.string.together_tight_sync_note
+            room.following && !room.listenHere -> R.string.together_tight_sync_control_only
+            else -> R.string.together_tight_sync_alone
+        }),
+        checked = tight, onCheckedChange = Together::setTightSync, enabled = useful,
         leadingIcon = { Icon(MeloIcons.MusicNote, null, tint = MaterialTheme.colorScheme.secondary) },
     )
 }
@@ -1052,9 +1108,10 @@ private fun Avatar(name: String, url: String?, online: Boolean) {
 }
 
 @Composable
-private fun TrackRow(track: RoomTrack, onMoveUp: (() -> Unit)? = null, onRemove: (() -> Unit)? = null) {
+private fun TrackRow(track: RoomTrack, onClick: (() -> Unit)? = null, onMoveUp: (() -> Unit)? = null, onRemove: (() -> Unit)? = null) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = MeloLayout.Space3, vertical = MeloLayout.Space2),
+        Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .heightIn(min = 60.dp).padding(horizontal = MeloLayout.Space3, vertical = MeloLayout.Space2),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MeloLayout.Space3),
     ) {
         Box(Modifier.size(44.dp).clip(MeloLayout.ArtworkShape).background(MaterialTheme.colorScheme.controlFill), contentAlignment = Alignment.Center) {

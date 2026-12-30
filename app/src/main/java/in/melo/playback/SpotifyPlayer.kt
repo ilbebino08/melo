@@ -170,7 +170,19 @@ class SpotifyPlayer(context: Context, scope: CoroutineScope) : AutoCloseable {
     private var hasRadioRecommendations = false
     /** Prevent a refresh from rotating back to a recommendation batch already shown this session. */
     private val seenRadioRecommendationIds = LinkedHashSet<String>()
+    /** This phone follows a room: the queue is the room's, and its changes go there. */
+    private val inRoom: Boolean get() = `in`.melo.together.Together.state.value.following
+    /** The room's queue was emptied: the songs held back here go with the loaded ones. */
+    private val dropWaiting: () -> Unit = {
+        after = emptyList()
+        // Repeat all would bring the start of the list back as its end.
+        if (controller?.repeatMode == Player.REPEAT_MODE_ALL) before = emptyList()
+        hasRadioRecommendations = false
+        seenRadioRecommendationIds.clear()
+        queueChanged = true
+    }
     init {
+        WaitingSongs.drop = dropWaiting
         ShuffleMemory.load(appContext)
         future.addListener({
             try {
@@ -430,6 +442,8 @@ class SpotifyPlayer(context: Context, scope: CoroutineScope) : AutoCloseable {
     fun context(): Pair<List<Music>, Int> = (before + queue) + after to before.size + mutableState.value.index
     /** Keeps a margin of tracks on both sides of the current one, and the player small. */
     private fun refill(player: Player) {
+        // The room fills this queue; what was held back belongs to the one it replaced.
+        if (inRoom) { before = emptyList(); after = emptyList(); return }
         val count = player.mediaItemCount
         if (count == 0) return
         val current = player.currentMediaItemIndex
@@ -468,6 +482,7 @@ class SpotifyPlayer(context: Context, scope: CoroutineScope) : AutoCloseable {
         if (failed) player.prepare()
     } }
     fun shuffle() { controller?.let { player ->
+        if (inRoom) { `in`.melo.together.Together.notice(R.string.together_host_controls); return }
         val queued = userQueue(player)
         val window = (0 until player.mediaItemCount).map { music(player.getMediaItemAt(it)) }
         val local = player.currentMediaItemIndex
@@ -522,6 +537,11 @@ class SpotifyPlayer(context: Context, scope: CoroutineScope) : AutoCloseable {
     fun setVolume(volume: Float) { controller?.volume = volume }
     fun volume(): Float = controller?.volume ?: 1f
     fun seekToItem(index: Int) { controller?.let { player ->
+        if (inRoom) {
+            if (QueueOps.validIndex(index, player.mediaItemCount)) `in`.melo.together.Together.listenerJumps(
+                player.currentMediaItem?.mediaId, index - player.currentMediaItemIndex, player.getMediaItemAt(index).mediaId)
+            return
+        }
         lateStarts.movedOn()
         val failed = player.playerError != null
         player.seekToDefaultPosition(index)
@@ -538,24 +558,38 @@ class SpotifyPlayer(context: Context, scope: CoroutineScope) : AutoCloseable {
         val valid = tracks.filter(Music::isPlayableTrack)
         if (valid.isEmpty()) return
         controller?.let {
+            if (inRoom) {
+                `in`.melo.together.Together.listenerInserts(it.currentMediaItem?.mediaId, index - it.currentMediaItemIndex, valid, queued)
+                return
+            }
             it.addMediaItems(index.coerceIn(0, it.mediaItemCount), valid.map { track -> mediaItem(track, queued = queued) })
             queueChanged = true; update(it)
         }
     }
-    fun removeAt(index: Int) { controller?.let { player ->
+    /** False when nothing was removed, as when a room's host keeps the queue to themselves. */
+    fun removeAt(index: Int): Boolean {
+        val player = controller ?: return false
         // The queue may have changed since the screen read it; an old index would crash the player.
-        if (!QueueOps.validIndex(index, player.mediaItemCount)) return
+        if (!QueueOps.validIndex(index, player.mediaItemCount)) return false
         val id = player.getMediaItemAt(index).mediaId
+        if (inRoom) return `in`.melo.together.Together.listenerRemoves(player.currentMediaItem?.mediaId, index - player.currentMediaItemIndex, id)
         ShuffleMemory.original = ShuffleMemory.original?.let { list ->
             list.indexOfFirst { it.id == id }.let { found -> if (found < 0) list else list.take(found) + list.drop(found + 1) }
         }
         player.removeMediaItem(index); queueChanged = true; update(player)
-    } }
+        return true
+    }
     fun move(from: Int, to: Int) { controller?.let {
         if (!QueueOps.validMove(from, to, it.mediaItemCount)) return
+        if (inRoom) {
+            val current = it.currentMediaItemIndex
+            `in`.melo.together.Together.listenerMoves(it.currentMediaItem?.mediaId, from - current, to - current, it.getMediaItemAt(from).mediaId)
+            return
+        }
         it.moveMediaItem(from, to); queueChanged = true; update(it)
     } }
     fun clearExceptCurrent() { controller?.let { player ->
+        if (inRoom) { `in`.melo.together.Together.queueClear(); return }
         val current = player.currentMediaItemIndex
         if (current + 1 < player.mediaItemCount) player.removeMediaItems(current + 1, player.mediaItemCount)
         if (current > 0) player.removeMediaItems(0, current)
@@ -664,7 +698,7 @@ class SpotifyPlayer(context: Context, scope: CoroutineScope) : AutoCloseable {
         const val REFILL_AT = 10
         const val CHUNK = 50
     }
-    override fun close() { controller?.removeListener(listener); MediaController.releaseFuture(future); controller = null }
+    override fun close() { if (WaitingSongs.drop === dropWaiting) WaitingSongs.drop = null; controller?.removeListener(listener); MediaController.releaseFuture(future); controller = null }
 }
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun currentAudioFormat(context: android.content.Context, player: Player, track: Music?): String {
@@ -746,6 +780,19 @@ internal object AutoHandoff {
     fun put(load: Load) { pending = load }
     fun take(id: String): Load? = pending?.takeIf { it.id == id }?.also { pending = null }
     fun peek(id: String): Load? = pending?.takeIf { it.id == id }
+    fun dropAfter() { pending = pending?.let { Load(it.id, it.before, emptyList(), null) } }
+}
+
+/** The songs of the queue that are not in the player: the service has no other hold on them. Main thread only. */
+internal object WaitingSongs {
+    /** Set by the app's player while there is one. */
+    var drop: (() -> Unit)? = null
+    /** Drops those to come, before a room's queue is emptied in the player itself. */
+    fun clear() {
+        ShuffleMemory.original = null
+        AutoHandoff.dropAfter()
+        drop?.invoke()
+    }
 }
 
 /**

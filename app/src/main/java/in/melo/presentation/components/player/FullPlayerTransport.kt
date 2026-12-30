@@ -465,7 +465,7 @@ private fun BottomToggleRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val commonModifier = Modifier.weight(1f)
-            val hostOnly = if (LocalHostHoldsControls.current) Modifier.graphicsLayer { alpha = HOST_ONLY_ALPHA } else Modifier
+            val hostOnly = if (LocalHostHoldsModes.current) Modifier.graphicsLayer { alpha = HOST_ONLY_ALPHA } else Modifier
 
             val repeatActive = repeatMode != Player.REPEAT_MODE_OFF
             val repeatIcon = when (repeatMode) {

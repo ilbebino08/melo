@@ -44,11 +44,13 @@
     <string name="together_you_marker">tu</string>
     <string name="together_role_host">Host</string>
     <string name="together_role_listening">In ascolto</string>
+    <string name="together_role_controlling">Controlla soltanto</string>
     <string name="together_role_away">Assente</string>
     <string name="together_remove">Rimuovi</string>
     <string name="together_up_next">A seguire</string>
     <string name="together_queue_host_note">Questa è la tua coda. Le modifiche arrivano a tutti.</string>
     <string name="together_queue_guest_note">Usa Aggiungi alla coda ovunque in Melo per aggiungere un brano qui.</string>
+    <string name="together_queue_control_note">Puoi gestire questa coda: tocca un brano per riprodurlo, spostalo su o rimuovilo. Usa Aggiungi alla coda ovunque in Melo per aggiungerne altri.</string>
     <string name="together_queue_closed_note">In questa stanza solo l’host aggiunge brani.</string>
     <string name="together_queue_empty">Ancora niente in coda.</string>
     <string name="together_move_up">Sposta su</string>
@@ -58,7 +60,7 @@
     <string name="together_reconnecting">Riconnessione…</string>
     <string name="together_you_host">Sei l’host. Tutti sentono ciò che riproduci.</string>
     <string name="together_following">In ascolto con %1$s</string>
-    <string name="together_host_controls">In questa stanza la musica la controlla l’host.</string>
+    <string name="together_host_controls">In questa stanza può farlo solo l’host.</string>
     <string name="together_not_shareable">Questo brano non si può condividere in una stanza.</string>
     <string name="together_added_to_room">Aggiunto alla coda della stanza</string>
     <string name="together_queue_full">La coda della stanza è piena</string>
@@ -132,8 +134,8 @@
     <string name="together_listen_here">Ascolta anche da questo telefono</string>
     <string name="together_listen_here_note">Se è disattivato, questo telefono resta muto e controlla soltanto la stanza.</string>
     <string name="together_controlling">Controlli la musica di %1$s</string>
-    <string name="together_guests_control">Gli ospiti possono controllare la musica</string>
-    <string name="together_guests_control_note">Play, pausa, brano successivo e avanzamento dai loro telefoni</string>
+    <string name="together_guests_control">Gli ospiti possono gestire la riproduzione e la coda</string>
+    <string name="together_guests_control_note">Possono avviare, mettere in pausa, saltare e spostarsi nel brano, scegliere i brani, aggiungerli, rimuoverli e riordinarli. Riproduzione casuale e ripetizione restano a te.</string>
     <string name="together_nearby_offer_title">Vuoi ascoltare con %1$s?</string>
     <string name="together_nearby_offer_note">È qui vicino e sta ascoltando musica.</string>
     <string name="together_nearby_offer_listen">Entra e ascolta</string>
@@ -148,4 +150,6 @@
     <string name="together_let_in_always_note">Entra chiunque sia vicino, anche uno sconosciuto.</string>
     <string name="together_tight_sync">Sincronizzazione extra precisa</string>
     <string name="together_tight_sync_note">In una stanza Together corregge anche gli scarti piccoli tra i telefoni, accelerando o rallentando leggermente la musica per qualche secondo. Attivala su ogni telefono.</string>
+    <string name="together_tight_sync_alone">Ora non serve: nessun altro nella stanza sta ascoltando dal proprio telefono.</string>
+    <string name="together_tight_sync_control_only">Ora non serve: questo telefono controlla soltanto la stanza e non riproduce musica.</string>
 </resources>

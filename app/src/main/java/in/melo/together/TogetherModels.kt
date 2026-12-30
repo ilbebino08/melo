@@ -58,6 +58,8 @@ data class RoomMember(
     val connected: Boolean = false,
     val joinedAtMs: Long = 0,
     val lastSeenMs: Long = 0,
+    /** False on a phone that only controls the room. A server that does not say so counts everyone as listening. */
+    val listening: Boolean = true,
 )
 
 /**
