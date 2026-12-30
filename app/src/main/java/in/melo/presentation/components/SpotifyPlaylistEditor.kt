@@ -33,11 +33,11 @@ import `in`.melo.R
 import `in`.melo.MeloModel
 import `in`.melo.data.Music
 import `in`.melo.data.PlaylistKind
+import `in`.melo.utils.toCoverJpeg
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 
 /** Creation and editing use the same account form; device-only lists remain available explicitly. */
 @Composable
@@ -182,7 +182,7 @@ internal fun playlistJpeg(context: android.content.Context, uri: Uri): ByteArray
         val side = minOf(oriented.width, oriented.height)
         val crop = Bitmap.createBitmap(oriented, (oriented.width - side) / 2, (oriented.height - side) / 2, side, side)
         val square = Bitmap.createScaledBitmap(crop, 640, 640, true)
-        return try { ByteArrayOutputStream().also { square.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray() }
+        return try { square.toCoverJpeg() }
         finally { if (square !== crop) square.recycle(); if (crop !== oriented) crop.recycle() }
     } finally { if (oriented !== bitmap) oriented.recycle(); bitmap.recycle() }
 }

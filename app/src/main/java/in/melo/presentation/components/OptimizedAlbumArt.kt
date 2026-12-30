@@ -10,6 +10,7 @@ package `in`.melo.presentation.components
 
 import `in`.melo.ui.theme.MeloMotion
 import `in`.melo.presentation.icons.meloPainter
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.Image
@@ -45,6 +46,7 @@ import `in`.melo.R
 import `in`.melo.utils.LocalArtworkUri
 
 internal const val MaxSafeAlbumArtDimensionPx = 2048
+private const val AlbumArtCrossfadeMillis = 350
 internal val SafeOriginalAlbumArtSize = Size(MaxSafeAlbumArtDimensionPx, MaxSafeAlbumArtDimensionPx)
 
 @OptIn(ExperimentalCoilApi::class, ExperimentalComposeUiApi::class)
@@ -54,24 +56,13 @@ fun OptimizedAlbumArt(
     title: String,
     modifier: Modifier = Modifier,
     targetSize: Size = SafeOriginalAlbumArtSize,
-    placeholderModel: Any? = null
+    placeholderModel: Any? = null,
+    crossfadeMillis: Int = AlbumArtCrossfadeMillis,
 ) {
     val context = LocalContext.current
     val artDescription = androidx.compose.ui.res.stringResource(R.string.common_album_art_for_title, title)
     val requestTargetSize = remember(targetSize) {
         safeAlbumArtTargetSize(targetSize)
-    }
-    val isStableLocalArtwork = remember(uri) {
-        when (uri) {
-            is String -> LocalArtworkUri.isLocalArtworkUri(uri)
-            is Uri -> LocalArtworkUri.isLocalArtworkUri(uri)
-            is ImageRequest -> {
-                val data = uri.data
-                (data as? String)?.let(LocalArtworkUri::isLocalArtworkUri) == true ||
-                    LocalArtworkUri.isLocalArtworkUri(data as? Uri)
-            }
-            else -> false
-        }
     }
 
     if (renderDirectAlbumArt(
@@ -83,43 +74,8 @@ fun OptimizedAlbumArt(
         return
     }
 
-    val memoryCacheKey = remember(uri, requestTargetSize) {
-        albumArtMemoryCacheKey(uri, requestTargetSize)
-    }
-    val placeholderMemoryCacheKey = remember(memoryCacheKey, uri) {
-        when (uri) {
-            is ImageRequest -> uri.placeholderMemoryCacheKey
-                ?: uri.memoryCacheKey
-                ?: memoryCacheKey?.let { MemoryCache.Key(it) }
-            else -> memoryCacheKey?.let { MemoryCache.Key(it) }
-        }
-    }
-    val requestModel = remember(context, uri, requestTargetSize) {
-        when (uri) {
-            is ImageRequest -> uri.newBuilder(context).apply {
-                size(requestTargetSize)
-                if (uri.memoryCacheKey == null) {
-                    memoryCacheKey(memoryCacheKey)
-                }
-                placeholderMemoryCacheKey(placeholderMemoryCacheKey)
-            }.build()
-            else -> ImageRequest.Builder(context)
-                .data(uri)
-                .crossfade(350) // Use Coil's native crossfade
-                .error(R.drawable.ic_music_placeholder)
-                .size(requestTargetSize)
-                .memoryCachePolicy(CachePolicy.ENABLED)
-                .diskCachePolicy(if (isStableLocalArtwork) CachePolicy.DISABLED else CachePolicy.ENABLED)
-                .apply {
-                    if (memoryCacheKey != null) {
-                        memoryCacheKey(memoryCacheKey)
-                    }
-                    if (placeholderMemoryCacheKey != null) {
-                        placeholderMemoryCacheKey(placeholderMemoryCacheKey)
-                    }
-                }
-                .build()
-        }
+    val requestModel = remember(context, uri, requestTargetSize, crossfadeMillis) {
+        albumArtRequest(context, uri, requestTargetSize, crossfadeMillis)
     }
     var lastSuccessPainter by remember(requestModel.data) { mutableStateOf<Painter?>(null) }
 
@@ -231,6 +187,39 @@ private fun renderDirectAlbumArt(
         }
         else -> false
     }
+}
+
+/** What [OptimizedAlbumArt] asks for, so a cover loaded ahead with it is found in memory. */
+internal fun albumArtRequest(
+    context: Context,
+    uri: Any?,
+    targetSize: Size,
+    crossfadeMillis: Int = AlbumArtCrossfadeMillis,
+): ImageRequest {
+    val size = safeAlbumArtTargetSize(targetSize)
+    val memoryCacheKey = albumArtMemoryCacheKey(uri, size)?.let { MemoryCache.Key(it) }
+    if (uri is ImageRequest) {
+        return uri.newBuilder(context).apply {
+            size(size)
+            if (uri.memoryCacheKey == null) memoryCacheKey(memoryCacheKey)
+            placeholderMemoryCacheKey(uri.placeholderMemoryCacheKey ?: uri.memoryCacheKey ?: memoryCacheKey)
+        }.build()
+    }
+    val isStableLocalArtwork = when (uri) {
+        is String -> LocalArtworkUri.isLocalArtworkUri(uri)
+        is Uri -> LocalArtworkUri.isLocalArtworkUri(uri)
+        else -> false
+    }
+    return ImageRequest.Builder(context)
+        .data(uri)
+        .crossfade(crossfadeMillis) // Use Coil's native crossfade
+        .error(R.drawable.ic_music_placeholder)
+        .size(size)
+        .memoryCachePolicy(CachePolicy.ENABLED)
+        .diskCachePolicy(if (isStableLocalArtwork) CachePolicy.DISABLED else CachePolicy.ENABLED)
+        .memoryCacheKey(memoryCacheKey)
+        .placeholderMemoryCacheKey(memoryCacheKey)
+        .build()
 }
 
 internal fun safeAlbumArtTargetSize(targetSize: Size): Size {

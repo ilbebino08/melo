@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import coil.size.Size
 import `in`.melo.data.model.Song
@@ -148,14 +149,17 @@ fun AlbumCarouselSection(
         anchorIndex = effectiveTargetIndex
     )
     var programmaticScrollInProgress by remember { mutableStateOf(false) }
-    // The cover being mixed in over the current page, and how far it has come.
+    // The cover being mixed in over the current page, and how far it has come. Until it has loaded
+    // the current page stays whole, with mixRevealing off.
     val mixScope = rememberCoroutineScope()
     var mixJob by remember { mutableStateOf<Job?>(null) }
     var mixTarget by remember { mutableStateOf<Int?>(null) }
     var mixQueue by remember { mutableStateOf<ImmutableList<Song>?>(null) }
+    var mixRevealing by remember { mutableStateOf(false) }
     var mixPattern by remember { mutableLongStateOf(0L) }
     val mixProgress = remember { Animatable(0f) }
     val reducedMotion = LocalReducedMotion.current
+    val context = LocalContext.current
     var lastSettledSongId by remember { mutableStateOf(currentSong?.id) }
 
     // Track whether the *user* is actively dragging the carousel (via the pager's interaction
@@ -206,18 +210,30 @@ fun AlbumCarouselSection(
                 carouselState.pagerState.scrollToPage(effectiveTargetIndex)
             } else if (coverMix && queue.getOrNull(effectiveTargetIndex) != null) {
                 val target = effectiveTargetIndex
+                val outgoingCover = queue.getOrNull(currentPage)?.albumArtUriString
+                val incomingCover = queue[target].albumArtUriString
                 mixTarget = target
                 mixQueue = queue
                 mixPattern += 1
                 mixProgress.snapTo(0f)
                 mixJob = mixScope.launch {
                     try {
-                        mixProgress.animateTo(1f, tween(CoverMixTiming.DURATION_MS, easing = LinearEasing))
+                        val ready = awaitCoverMix(outgoingCover, incomingCover) { cover ->
+                            loadCoverIntoMemory(albumArtRequest(context, cover, targetSize))
+                        }
+                        if (ready) {
+                            mixRevealing = true
+                            mixProgress.animateTo(1f, tween(CoverMixTiming.DURATION_MS, easing = LinearEasing))
+                        }
                     } finally {
-                        // The page under the mixed-in cover becomes it, so dropping the cover shows no seam.
-                        withContext(NonCancellable) { carouselState.pagerState.scrollToPage(target) }
-                        mixTarget = null
-                        mixQueue = null
+                        try {
+                            // The page under the mixed-in cover becomes it, so dropping the cover shows no seam.
+                            withContext(NonCancellable) { carouselState.pagerState.scrollToPage(target) }
+                        } finally {
+                            mixTarget = null
+                            mixQueue = null
+                            mixRevealing = false
+                        }
                     }
                 }
             } else {
@@ -303,7 +319,7 @@ fun AlbumCarouselSection(
                              "${song.albumArtUriString}?quality=thumb"
                         } else null
                     )
-                    val incoming = mixTarget?.takeIf { it != index && isFocusedItem && mixQueue === queue }
+                    val incoming = mixTarget?.takeIf { mixRevealing && it != index && isFocusedItem && mixQueue === queue }
                         ?.let { queue.getOrNull(it) }
                     if (canvas != null && isFocusedItem && incoming == null && song.id == currentSong?.id) {
                         key(canvas.url) {
@@ -336,6 +352,7 @@ fun AlbumCarouselSection(
                                         reducedMotion = reducedMotion,
                                     ),
                                 targetSize = targetSize,
+                                crossfadeMillis = 0,
                             )
                         }
                     }

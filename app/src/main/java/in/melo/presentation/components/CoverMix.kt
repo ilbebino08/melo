@@ -24,6 +24,13 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import coil.size.Precision
+import coil.size.Scale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 import kotlin.random.Random
 import android.graphics.RenderEffect as PlatformRenderEffect
@@ -63,6 +70,32 @@ internal object CoverMixTiming {
         val remaining = 1f - revealed / BLUR_END_PROGRESS
         return (remaining * remaining * BLUR_STEPS).roundToInt()
     }
+}
+
+/** How long a change of track keeps the old cover whole while the next one loads. */
+internal const val COVER_MIX_WAIT_MS = 1_500L
+
+/**
+ * Whether the [incoming] cover can be mixed in over the [outgoing] one: it can once [load] has it
+ * ready to draw. When either song has no cover, or the next one fails or takes longer than
+ * [COVER_MIX_WAIT_MS], the change is made whole, so a placeholder never shows in patches.
+ */
+internal suspend fun awaitCoverMix(
+    outgoing: String?,
+    incoming: String?,
+    load: suspend (String) -> Boolean,
+): Boolean {
+    if (outgoing.isNullOrBlank() || incoming.isNullOrBlank()) return false
+    return withTimeoutOrNull(COVER_MIX_WAIT_MS) {
+        try { load(incoming) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
+    } ?: false
+}
+
+/** Loads [request] as a cropped cover on screen would, and says whether it is in memory for it. */
+internal suspend fun loadCoverIntoMemory(request: ImageRequest): Boolean {
+    // Coil's composables set these two for a cropped image; without them a cached cover can be refused as too small.
+    val cropped = request.newBuilder().scale(Scale.FILL).precision(Precision.INEXACT).build()
+    return (request.context.imageLoader.execute(cropped) as? SuccessResult)?.memoryCacheKey != null
 }
 
 // UI thread only. A driver or shader failure is not retried on every change of track.

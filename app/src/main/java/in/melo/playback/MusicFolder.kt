@@ -12,7 +12,6 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -42,6 +41,7 @@ import `in`.melo.data.tags.FlacTags
 import `in`.melo.data.tags.Mp4Tags
 import `in`.melo.data.tags.OpusToOgg
 import `in`.melo.data.tags.SongTags
+import `in`.melo.utils.toCoverJpeg
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -466,7 +466,7 @@ object MusicFolder {
                 val request = ImageRequest.Builder(app).data(url).size(COVER_PX).allowHardware(false).build()
                 val bitmap = ((app.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
                     ?: return@withTimeoutOrNull null
-                ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray().takeIf { it.isNotEmpty() }
+                bitmap.toCoverJpeg().takeIf { it.isNotEmpty() }
             }
         } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
     }

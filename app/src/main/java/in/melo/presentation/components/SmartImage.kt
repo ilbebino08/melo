@@ -9,6 +9,7 @@
 package `in`.melo.presentation.components
 
 import `in`.melo.presentation.icons.meloPainter
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
@@ -49,6 +50,7 @@ import `in`.melo.R
 
 val SmartImageCompactListTargetSize = Size(96, 96)
 val SmartImageListTargetSize = Size(128, 128)
+internal const val SmartImageCrossfadeMillis = 300
 private val DefaultSmartImageSize = Size(300, 300)
 
 @Composable
@@ -60,7 +62,7 @@ fun SmartImage(
     errorResId: Int = R.drawable.ic_music_placeholder,
     shape: Shape = RectangleShape,
     contentScale: ContentScale = ContentScale.Crop,
-    crossfadeDurationMillis: Int = 300,
+    crossfadeDurationMillis: Int = SmartImageCrossfadeMillis,
     useDiskCache: Boolean = true,
     useMemoryCache: Boolean = true,
     // Hardware bitmaps decode and upload far cheaper while scrolling lists;
@@ -121,22 +123,9 @@ fun SmartImage(
         requestTargetSize,
         online
     ) {
-        if (model is ImageRequest) {
-            model.newBuilder(context)
-                .size(requestTargetSize)
-                .crossfade(effectiveCrossfade)
-                .build()
-        } else {
-            ImageRequest.Builder(context)
-                .data(model)
-                .crossfade(effectiveCrossfade)
-                .diskCachePolicy(if (useDiskCache) CachePolicy.ENABLED else CachePolicy.DISABLED)
-                .memoryCachePolicy(if (useMemoryCache) CachePolicy.ENABLED else CachePolicy.DISABLED)
-                .allowHardware(allowHardware)
-                .size(requestTargetSize)
-                .setParameter("online", online, memoryCacheKey = null)
-                .build()
-        }
+        smartImageRequest(
+            context, model, requestTargetSize, effectiveCrossfade, useDiskCache, useMemoryCache, allowHardware, online,
+        )
     }
 
     if (onState != null || placeholderModel != null) {
@@ -207,6 +196,35 @@ fun SmartImage(
             )
         }
     }
+}
+
+/** What [SmartImage] asks for, so a cover loaded ahead with it is found in memory. */
+internal fun smartImageRequest(
+    context: Context,
+    model: Any,
+    targetSize: Size,
+    crossfadeMillis: Int = 0,
+    useDiskCache: Boolean = true,
+    useMemoryCache: Boolean = true,
+    allowHardware: Boolean = true,
+    online: Boolean = `in`.melo.data.NetworkMonitor.onlineOnScreen,
+): ImageRequest {
+    val size = safeAlbumArtTargetSize(targetSize)
+    if (model is ImageRequest) {
+        return model.newBuilder(context)
+            .size(size)
+            .crossfade(crossfadeMillis)
+            .build()
+    }
+    return ImageRequest.Builder(context)
+        .data(model)
+        .crossfade(crossfadeMillis)
+        .diskCachePolicy(if (useDiskCache) CachePolicy.ENABLED else CachePolicy.DISABLED)
+        .memoryCachePolicy(if (useMemoryCache) CachePolicy.ENABLED else CachePolicy.DISABLED)
+        .allowHardware(allowHardware)
+        .size(size)
+        .setParameter("online", online, memoryCacheKey = null)
+        .build()
 }
 
 @Composable

@@ -38,16 +38,20 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -201,48 +205,75 @@ internal fun MiniPlayerContentInternal(
     }
 }
 
+/** How the mini player goes from one track's cover to the next. */
+private enum class CoverChange {
+    /** The last cover stays whole while the next one loads. */
+    Waiting,
+    /** The next cover dissolves in over the last one. */
+    Mixing,
+    /** The track's own cover alone. */
+    Whole,
+}
+
 /** The mini player's cover: with cover mix the last one stays under it while it dissolves in. */
 @Composable
 internal fun MiniPlayerCover(song: Song, coverMix: Boolean, isCastConnecting: Boolean, ink: Color) {
+    val context = LocalContext.current
     val albumArtModel = song.albumArtUriString?.takeIf { it.isNotBlank() }
     // The cover on screen before this track: with cover mix it stays under the new one
-    // while that dissolves in. Read and replaced while composing, so no frame lacks it.
+    // while that dissolves in. Read while composing, so no frame lacks it.
     val lastCover = remember { arrayOfNulls<String>(1).also { it[0] = albumArtModel } }
-    val outgoing = remember(song.id) {
-        lastCover[0].takeIf { coverMix && it != albumArtModel }.also { lastCover[0] = albumArtModel }
+    val outgoing = remember(song.id) { lastCover[0].takeIf { coverMix && it != albumArtModel } }
+    var change by remember(song.id) {
+        mutableStateOf(if (outgoing != null && albumArtModel != null) CoverChange.Waiting else CoverChange.Whole)
     }
-    val mix = remember(song.id) { Animatable(if (outgoing != null) 0f else 1f) }
-    LaunchedEffect(mix) { mix.animateTo(1f, tween(CoverMixTiming.DURATION_MS, easing = LinearEasing)) }
-    val mixing by remember(mix) { derivedStateOf { mix.value < 1f } }
+    // A cover skipped before it was shown never becomes the last one.
+    if (change != CoverChange.Waiting) SideEffect { lastCover[0] = albumArtModel }
+    val mix = remember(song.id) { Animatable(0f) }
+    LaunchedEffect(song.id, albumArtModel) {
+        // Past the wait, a restart means the same track got another cover: that one is shown whole.
+        val ready = change == CoverChange.Waiting && awaitCoverMix(outgoing, albumArtModel) { cover ->
+            loadCoverIntoMemory(smartImageRequest(context, cover, MiniArtRequestSize))
+        }
+        change = if (ready) CoverChange.Mixing else CoverChange.Whole
+        if (ready) mix.animateTo(1f, tween(CoverMixTiming.DURATION_MS, easing = LinearEasing))
+    }
+    val outgoingShown by remember(song.id) {
+        derivedStateOf { change == CoverChange.Waiting || change == CoverChange.Mixing && mix.value < 1f }
+    }
     val mixPattern = remember(song.id) { song.id.hashCode().toLong() }
     val reducedMotion = `in`.melo.presentation.utils.LocalReducedMotion.current
+    val coverDescription = androidx.compose.ui.res.stringResource(`in`.melo.R.string.mini_player_cd_cover, song.title)
     Box(contentAlignment = Alignment.Center) {
-        if (mixing && outgoing != null) {
+        if (outgoingShown && outgoing != null) {
             SmartImage(
                 model = outgoing,
-                contentDescription = null,
+                contentDescription = if (change == CoverChange.Waiting) coverDescription else null,
                 shape = MiniArtShape,
-                targetSize = Size(150, 150),
+                targetSize = MiniArtRequestSize,
                 modifier = Modifier.size(MiniArtSize).artworkOutline(MiniArtShape),
             )
         }
-        key(song.id) {
-            SmartImage(
-                model = albumArtModel,
-                contentDescription = androidx.compose.ui.res.stringResource(`in`.melo.R.string.mini_player_cd_cover, song.title),
-                shape = MiniArtShape,
-                targetSize = Size(150, 150),
-                modifier = Modifier
-                    .size(MiniArtSize)
-                    .then(
-                        if (outgoing == null) Modifier
-                        else Modifier.coverMixReveal({ CoverMixTiming.reveal(mix.value) }, mixPattern, reducedMotion)
-                    )
-                    .artworkOutline(MiniArtShape),
-                placeholderModel = if (albumArtModel?.startsWith("telegram_art") == true) {
-                    "$albumArtModel?quality=thumb"
-                } else null
-            )
+        if (change != CoverChange.Waiting) {
+            key(song.id) {
+                SmartImage(
+                    model = albumArtModel,
+                    contentDescription = coverDescription,
+                    shape = MiniArtShape,
+                    targetSize = MiniArtRequestSize,
+                    modifier = Modifier
+                        .size(MiniArtSize)
+                        .then(
+                            if (change != CoverChange.Mixing) Modifier
+                            else Modifier.coverMixReveal({ CoverMixTiming.reveal(mix.value) }, mixPattern, reducedMotion)
+                        )
+                        .artworkOutline(MiniArtShape),
+                    crossfadeDurationMillis = if (change == CoverChange.Mixing) 0 else SmartImageCrossfadeMillis,
+                    placeholderModel = if (albumArtModel?.startsWith("telegram_art") == true) {
+                        "$albumArtModel?quality=thumb"
+                    } else null
+                )
+            }
         }
         if (isCastConnecting) {
             MeloSpinner(modifier = Modifier.size(24.dp), color = ink)
@@ -287,6 +318,7 @@ fun miniPlayerColor(): Color =
 // Mini player metrics: 40dp art with 8dp corners, 12dp row padding, 40dp glyph
 // slots 8dp apart, a 32dp play glyph and 25dp skips.
 internal val MiniArtSize get() = if (`in`.melo.ui.theme.MeloDesign.brutal) `in`.melo.presentation.brutal.BrutalMiniCover else 40.dp
+private val MiniArtRequestSize = Size(150, 150)
 private val MiniArtShape get() = if (`in`.melo.ui.theme.MeloDesign.material) `in`.melo.presentation.material.GoogleTokens.Cover else if (`in`.melo.ui.theme.MeloDesign.brutal) androidx.compose.ui.graphics.RectangleShape else androidx.compose.foundation.shape.RoundedCornerShape(MeloLayout.CornerArtwork)
 private val MiniArtGap = 10.dp
 internal val MiniRowPadding get() = if (`in`.melo.ui.theme.MeloDesign.material) 8.dp else if (`in`.melo.ui.theme.MeloDesign.brutal) 0.dp else 12.dp
