@@ -984,6 +984,12 @@ func handleSocketFrame(p *party.Party, member *party.Member, sc *hub.SafeConn, f
 			}
 		}
 
+	case protocol.FrameListening:
+		// Not a control: no seq, state or activity, and open to every member.
+		if enabled, ok := frame["enabled"].(bool); ok && p.SetListening(member, enabled) {
+			hubInst.Broadcast(p.Code, membersFrame(p), "")
+		}
+
 	case protocol.FrameControl:
 		if !p.SpendControlBudget(member) {
 			_ = sc.WriteJSON(map[string]interface{}{

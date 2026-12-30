@@ -534,3 +534,35 @@ func TestQueueFullOfPicksRefusesMore(t *testing.T) {
 		t.Fatalf("expected queue_full, got ok=%v reason=%s", ok, reason)
 	}
 }
+
+func TestQueueEditsReachTheUpcomingCopy(t *testing.T) {
+	x, a, b := &Track{VideoId: "x"}, &Track{VideoId: "a"}, &Track{VideoId: "b"}
+	ids := func(ps *PlaybackState) string {
+		out := ""
+		for _, item := range ps.Queue {
+			out += item.VideoId
+		}
+		return out
+	}
+	// x is playing (index 0) or in the history (index 1), and waits again.
+	for _, playing := range []int{0, 1} {
+		queue := []*Track{x, a, x, b, x}
+		ps := NewPlaybackState()
+		ps.SetTrack(nil, queue[playing], 0, true, nil, nil)
+		ps.SetQueue(nil, append([]*Track{}, queue...), playing)
+		if !ps.RemoveUpcoming(nil, "x") || ids(ps) != "xabx" || ps.QueueIndex != playing {
+			t.Fatalf("playing %d: remove took the wrong copy: %s at %d", playing, ids(ps), ps.QueueIndex)
+		}
+
+		// The index picks between two waiting copies.
+		ps.SetQueue(nil, append([]*Track{}, queue...), playing)
+		if !ps.MoveUpcoming(nil, 4, 3, "x") || ids(ps) != "xaxxb" {
+			t.Fatalf("playing %d: move took the wrong copy: %s", playing, ids(ps))
+		}
+		// A stale index still finds one that waits.
+		ps.SetQueue(nil, append([]*Track{}, queue...), playing)
+		if !ps.MoveUpcoming(nil, 3, 3, "x") || ids(ps) != "xabxx" {
+			t.Fatalf("playing %d: a stale index lost the copy: %s", playing, ids(ps))
+		}
+	}
+}

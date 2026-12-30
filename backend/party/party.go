@@ -395,14 +395,31 @@ func (p *PlaybackState) AddUpcoming(memberId *string, tracks []*Track, playNext 
 	return true, ""
 }
 
-func (p *PlaybackState) RemoveUpcoming(memberId *string, videoId string) bool {
+// editableIndexOf finds the copy of videoId a queue edit is about. The queue
+// keeps its history, so the same track can also sit at or before the current
+// one: the copy at hint wins when it is still to come, then the first one
+// still to come, and only then any other.
+func (p *PlaybackState) editableIndexOf(videoId string, hint int) int {
+	if hint > p.QueueIndex && hint >= 0 && hint < len(p.Queue) && p.Queue[hint].VideoId == videoId {
+		return hint
+	}
 	match := -1
 	for i, item := range p.Queue {
-		if item.VideoId == videoId {
+		if item.VideoId != videoId {
+			continue
+		}
+		if i > p.QueueIndex {
+			return i
+		}
+		if match == -1 {
 			match = i
-			break
 		}
 	}
+	return match
+}
+
+func (p *PlaybackState) RemoveUpcoming(memberId *string, videoId string) bool {
+	match := p.editableIndexOf(videoId, -1)
 	if match == -1 || match == p.QueueIndex {
 		return false
 	}
@@ -433,13 +450,7 @@ func (p *PlaybackState) ClearUpcoming(memberId *string) bool {
 
 func (p *PlaybackState) MoveUpcoming(memberId *string, fromIdx, toIdx int, videoId string) bool {
 	if videoId != "" {
-		match := -1
-		for i, item := range p.Queue {
-			if item.VideoId == videoId {
-				match = i
-				break
-			}
-		}
+		match := p.editableIndexOf(videoId, fromIdx)
 		if match == -1 {
 			return false
 		}
@@ -533,6 +544,9 @@ type Member struct {
 	Connected          bool    `json:"connected"`
 	JoinedAtMs         int64   `json:"joinedAtMs"`
 	LastSeenMs         int64   `json:"lastSeenMs"`
+	// Listening is false for a member that only controls the music. On until
+	// the device says otherwise, so an app that never does counts as listening.
+	Listening          bool    `json:"listening"`
 	ControlBudget      float64 `json:"-"`
 	ControlBudgetAtMs  int64   `json:"-"`
 	FrameBudget        float64 `json:"-"`
@@ -549,6 +563,7 @@ func (m *Member) ToWire() map[string]interface{} {
 		"connected":   m.Connected,
 		"joinedAtMs":  m.JoinedAtMs,
 		"lastSeenMs":  m.LastSeenMs,
+		"listening":   m.Listening,
 	}
 }
 
@@ -665,6 +680,7 @@ func (p *Party) Join(userId, deviceId, displayName string, avatarUrl *string, re
 		Connected:         false,
 		JoinedAtMs:        now,
 		LastSeenMs:        now,
+		Listening:         true,
 		ControlBudget:     config.ControlRatePerSecond,
 		ControlBudgetAtMs: now,
 		FrameBudget:       config.FrameRatePerSecond,
@@ -703,6 +719,17 @@ func (p *Party) SetHostOnlyControl(member *Member, enabled bool) error {
 	p.HostOnlyControl = enabled
 	p.Touch()
 	return nil
+}
+
+// SetListening records whether this member plays the music itself, and reports
+// whether that changed. Any member may say it, but only about itself.
+func (p *Party) SetListening(member *Member, listening bool) bool {
+	if member.Listening == listening {
+		return false
+	}
+	member.Listening = listening
+	p.Touch()
+	return true
 }
 
 // MayControl reports whether this member is allowed to drive playback and the

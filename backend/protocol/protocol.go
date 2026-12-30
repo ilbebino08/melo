@@ -24,6 +24,8 @@ const (
 	FrameSync      = "sync"
 	FrameSyncQueue = "syncQueue"
 	FrameReport    = "report"
+	// FrameListening says whether the sender plays the music or only controls it.
+	FrameListening = "listening"
 )
 
 // Control actions

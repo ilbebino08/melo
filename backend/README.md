@@ -155,6 +155,7 @@ Client → server:
 {"type": "sync"}                                   // re-send me the state
 {"type": "syncQueue"}                              // my queue copy is stale
 {"type": "report",  "positionMs": 42210, "isPlaying": true}
+{"type": "listening", "enabled": false}            // I only control, I play nothing
 {"type": "control", "action": "play",        "positionMs": 42000}
 {"type": "control", "action": "pause",       "positionMs": 42000}   // positionMs optional
 {"type": "control", "action": "seek",        "positionMs": 90000}   // required
@@ -181,6 +182,16 @@ The flag travels on the `members` frame, alongside `maxMembers`, and in the
 snapshot; it is deliberately not on the state frame, which rides the heartbeat.
 Absent from either — an older server — it reads as `false`, which is the
 behaviour the feature shipped with.
+
+Every member carries `listening`: whether that device plays the music or only
+controls it, so a host can skip precise sync when nobody else listens. It is
+`true` until the member sends a `listening` frame, which is what an app that
+does not know the frame counts as. Any member may send it, about itself only and
+whatever `hostOnlyControl` says. It is not a control: a change broadcasts
+`members` and nothing else, with no `seq` bump, `state` or `activity`. An
+unchanged value, or an `enabled` that is missing or not a boolean, is ignored.
+The value belongs to the membership, so it survives a reconnect and a rejoin
+with the held token.
 
 A `bye` frame carries a `reason`: `left` when a member gives up their own slot,
 `kicked` when the host removes them. The server holds no grudge — a removed
@@ -260,6 +271,8 @@ To keep memory, bandwidth, and latency strictly bounded:
   track twice. `setQueue` keeps the sender's `queueIndex` when it names the
   playing track, and `setTrack` without one takes the copy nearest the current
   index (the next slot first) rather than the first copy from the top.
+  `queueRemove` and `queueMove` likewise take a copy still to come (`queueMove`
+  the one at `fromIndex` when it matches) before one already played.
 - **AutoPlay de-duplication**: `queueAdd` drops `fromAutoplay` tracks already
   waiting after the current one (or repeated in the batch). A batch that is
   entirely such tracks succeeds without changing the queue. Hand-queued tracks
@@ -374,5 +387,6 @@ party/party.go        Party, Member, PlaybackState — the sync rule, in-memory 
 protocol/protocol.go  Action and frame-type names
 main.go               REST routes, the socket loop, the heartbeat ticker
 main_test.go          REST endpoints and WebSocket integration tests
+listening_test.go     The listening flag, and what a guest may control
 party/party_test.go   Capacity limits, queue limits, delta moves, step
 ```
