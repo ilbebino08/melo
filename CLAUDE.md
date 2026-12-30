@@ -48,7 +48,7 @@ cd stats-api && npm test                 # npm run typecheck and npm run dev nee
 
 **State.** `MeloModel` (an `AndroidViewModel`) owns the accounts, catalogue, library, search and the `SpotifyPlayer`. `PlayerViewModel`, reached as `model.ui`, adapts that state for Compose and owns no audio, network or credential logic. There is no DI framework: stores are constructed directly or are singletons such as `SettingsStore.get(context)`, which holds the `AppSettings` data class.
 
-**Items.** Everything playable or browsable is a `Music`, and its id prefix says where it comes from (`spotify:track:`, `ytm:track:`, `addon://`, `local:track:`). Code branches on helpers such as `isYouTubeTrack` and `isLocalTrack`. These ids are not the `ytm://` stream addresses built from them in `YouTubeUris`.
+**Items.** Everything playable or browsable is a `Music`, and its id prefix says where it comes from (`spotify:track:`, `ytm:track:`, `addon:`, `local:track:`). Code branches on helpers such as `isYouTubeTrack` and `isLocalTrack`. These ids are not the `ytm://` and `addon://` addresses the player opens, which `YouTubeUris` and `AddonUris` build from them.
 
 **Playback.** `SpotifyPlayer` is, despite its name, the client for every source: a `MediaController` wrapper that also keeps the logical queue, only part of which is loaded in the player. `MeloPlaybackService` is the other side, and also the Android Auto library.
 - The service runs two peer ExoPlayers ("decks"). `CrossfadeController` starts the *incoming* track on the idle deck and swaps roles halfway through the blend. Anything tied to a player (listeners, filters, loudness, sinks) must exist on both decks and follow the handoff.
