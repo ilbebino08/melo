@@ -36,6 +36,10 @@ fun releaseSections(profile: ArtistProfile?, related: List<Music>): List<Pair<Re
     ).map { (section, ids) -> section to ids.distinct().mapNotNull(byId::get) }.filter { it.second.isNotEmpty() }
 }
 
+/** The artist's own records, each once: not the ones by others they only appear on, which would bring in other artists. */
+internal fun ownReleases(profile: ArtistProfile?, related: List<Music>): List<Music> =
+    releaseSections(profile, related).filter { it.first != ReleaseSection.APPEARS_ON }.flatMap { it.second }.distinctBy(Music::id)
+
 /** [sections] with everything the artist released themself first, where that is more than one section holds. */
 fun withAllReleases(sections: List<Pair<ReleaseSection, List<Music>>>): List<Pair<ReleaseSection, List<Music>>> {
     val own = sections.filter { it.first != ReleaseSection.APPEARS_ON }

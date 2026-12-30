@@ -34,6 +34,13 @@ class ArtistReleasesTest {
         assertEquals(listOf("b", "a", "c"), ids(all.second))
     }
 
+    /** What plays after an artist's popular songs: records by others they appear on would bring in other artists. */
+    @Test fun ownRecordsLeaveOutTheOnesTheyOnlyAppearOn() {
+        assertEquals(listOf("b", "a", "c"), ids(ownReleases(profile, related)))
+        assertEquals(listOf("a", "b", "c", "d"), ids(ownReleases(null, related)))
+        assertTrue(ownReleases(ArtistProfile(appearsOn = listOf("d")), related).isEmpty())
+    }
+
     @Test fun oneSectionNeedsNoChoice() {
         val sections = releaseSections(null, related)
         assertEquals(listOf(ReleaseSection.ALBUMS), sections.map { it.first })

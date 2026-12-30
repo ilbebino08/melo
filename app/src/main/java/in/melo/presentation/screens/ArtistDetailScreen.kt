@@ -319,7 +319,7 @@ fun ArtistDetailScreen(
                             ui.playSongs(songs, first, artist.name)
                             model.extendArtistQueue(current)
                         } },
-                        onShuffle = { ui.playSongsShuffled(songs, artist.name) },
+                        onShuffle = { ui.playSongsShuffled(songs, artist.name); model.extendArtistQueue(current) },
                         enabled = songs.isNotEmpty(),
                         search = if (songs.size > 1) PlayRowSearch(query) { query = it } else null,
                         trailing = star.takeIf { !google && !brutal },
@@ -373,7 +373,7 @@ fun ArtistDetailScreen(
                                         songCount = page.size,
                                         isCurrentSong = isCurrent,
                                         isPlaying = isCurrent && stablePlayerState.isPlaying,
-                                        onSongClick = { ui.playSongs(songs, song, artist.name) },
+                                        onSongClick = { ui.playSongs(songs, song, artist.name); model.extendArtistQueue(current) },
                                         onMoreOptionsClick = { selectedSong = song },
                                         supportingText = profile?.playCounts?.get(song.id)?.let(numbers),
                                         rank = songs.indexOf(song) + 1,

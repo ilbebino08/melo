@@ -4,6 +4,7 @@
 
 - Melo Together: "Guests can manage playback and the queue" lets everyone in the room pick what plays, go back a song, and add, remove, reorder or clear what comes next. It is also offered when you create a room. Shuffle and repeat stay with the host.
 - Melo Together: extra precise sync rests while nobody else in the room is listening. Members who only control the music are shown as such.
+- Playing an artist stays with that artist: after the popular songs come their own albums and singles, whether you press Play, Shuffle or a song. Autoplay moves on to similar artists only after those.
 - The next cover no longer shows blank patches while it mixes in: the current one stays whole until it has loaded.
 - Transparent pictures used as playlist covers, or saved into songs, get a white background instead of a black one.
 

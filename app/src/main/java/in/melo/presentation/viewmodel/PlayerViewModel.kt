@@ -547,7 +547,10 @@ class PlayerViewModel(val model: MeloModel, private val scope: CoroutineScope) {
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { emptyList() }
         if (tracks.isEmpty()) sendToast(context.getString(R.string.no_tracks_for, item.title))
-        else if (mayPlay()) playSongsShuffled(tracks.map { it.toSong() }, item.title)
+        else if (mayPlay()) {
+            playSongsShuffled(tracks.map { it.toSong() }, item.title)
+            if (item.kind == MusicKind.Artist) model.extendArtistQueue(item)
+        }
     } }
 
     private fun withTracks(item: Music, action: (List<Music>) -> Unit) { scope.launch {
@@ -564,6 +567,7 @@ class PlayerViewModel(val model: MeloModel, private val scope: CoroutineScope) {
             if (!mayPlay()) return@withTracks
             if (!inRoomAsListener() && model.player.state.value.shuffle) model.player.shuffle()
             playSongs(tracks.map { it.toSong() }, tracks.first().toSong(), item.title)
+            if (item.kind == MusicKind.Artist) model.extendArtistQueue(item)
         }
     }
     fun addItemToQueue(item: Music) = withTracks(item) { tracks ->

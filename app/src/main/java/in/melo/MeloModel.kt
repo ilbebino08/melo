@@ -839,6 +839,7 @@ class MeloModel(private val app: Application) : AndroidViewModel(app) {
     private val requestedCovers = HashSet<String>()
     private var coversRequested = 0
     private var upNextJob: Job? = null
+    private var artistQueueJob: Job? = null
     private var radioRefreshJob: Job? = null
     private var radioAutoRefillJob: Job? = null
     private var lastRadioAutoRefillTrackId: String? = null
@@ -2169,18 +2170,20 @@ class MeloModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * The artist's play button: the songs on the page start at once, then the artist's albums
-     * fill the queue behind them, so the button does not stop after the top few songs.
+     * Playing an artist: the songs on the page start at once, then the artist's own records fill the
+     * queue behind them. Autoplay waits for those, or it would move on to other artists after the top few songs.
      */
     fun extendArtistQueue(artist: Music) {
         val seedId = player.state.value.track?.id ?: return
-        if (!online.value || artist.isLocalTrack) return
+        // What follows in a room is the room's queue.
+        if (!online.value || artist.isLocalTrack || `in`.melo.together.Together.state.value.following) return
         upNextJob?.cancel()
-        upNextJob = viewModelScope.launch {
+        radioAutoRefillJob?.cancel()
+        lastRadioAutoRefillTrackId = null
+        val job = viewModelScope.launch {
             try {
                 val detail = detailForActions(artist) ?: return@launch
-                val albums = detail.related.filter { it.kind == MusicKind.Album }.take(ARTIST_QUEUE_ALBUMS)
-                if (albums.isEmpty()) return@launch
+                val albums = `in`.melo.data.ownReleases(detail.artist, detail.related).take(ARTIST_QUEUE_ALBUMS)
                 val known = player.context().first.mapTo(HashSet(), Music::id)
                 val extra = ArrayList<Music>()
                 for (album in albums) {
@@ -2191,13 +2194,17 @@ class MeloModel(private val app: Application) : AndroidViewModel(app) {
                     }
                     if (extra.size >= ARTIST_QUEUE_LIMIT) break
                 }
-                if (extra.isNotEmpty()) player.extendContext(seedId, if (player.state.value.shuffle) extra.shuffled() else extra)
+                if (extra.isNotEmpty()) player.extendContext(seedId, if (player.state.value.shuffle) extra.shuffled() else extra, radio = false)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 // The songs already queued keep playing; the albums are only a fuller queue.
             }
         }
+        upNextJob = job
+        artistQueueJob = job
+        // When nothing could be added, autoplay takes over after all.
+        job.invokeOnCompletion { stopped -> if (stopped == null) viewModelScope.launch { considerRadioAutoRefill(player.state.value) } }
     }
 
     /** Chooses the autoplay style [id] (null for the default) and loads the radio tail again in it. */
@@ -2322,7 +2329,7 @@ class MeloModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Starts the next radio fetch while several tracks are still queued. */
     private fun startRadioAutoRefill(expectedTailId: String): Boolean {
-        if (!online.value || radioAutoRefillJob?.isActive == true) return false
+        if (!online.value || radioAutoRefillJob?.isActive == true || artistQueueJob?.isActive == true) return false
         val (context, _) = player.context()
         if (context.lastOrNull()?.id != expectedTailId) return false
         val seeds = context.asReversed().asSequence()

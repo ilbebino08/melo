@@ -306,27 +306,32 @@ class SpotifyPlayer(context: Context, scope: CoroutineScope) : AutoCloseable {
         player.addMediaItems(player.currentMediaItemIndex + 1, valid.map { mediaItem(it, queued = true) })
         queueChanged = true; update(player)
     } }
-    /** Adds radio behind the current context only while its seed is still the current track. */
-    fun extendContext(seedId: String, tracks: List<Music>) {
+    /**
+     * Adds radio behind the current context only while its seed is still the current track. Without
+     * [radio] the songs are more of the list itself, and only the list has to be the same.
+     */
+    fun extendContext(seedId: String, tracks: List<Music>, radio: Boolean = true) {
         val player = controller
         if (player == null) {
             val (pendingTracks, index) = pending ?: return
-            if (pendingTracks.getOrNull(index)?.id != seedId) return
+            if (if (radio) pendingTracks.getOrNull(index)?.id != seedId else pendingTracks.none { it.id == seedId }) return
             val known = pendingTracks.mapTo(HashSet(), Music::id)
             val added = tracks.filter(Music::isPlayableTrack).filter { known.add(it.id) }
             if (added.isEmpty()) return
             pending = (pendingTracks + added) to index
             ShuffleMemory.original = ShuffleMemory.original?.let { it + added }
-            hasRadioRecommendations = true
-            seenRadioRecommendationIds.addAll(added.map(Music::id))
+            if (radio) {
+                hasRadioRecommendations = true
+                seenRadioRecommendationIds.addAll(added.map(Music::id))
+            }
             mutableState.value = mutableState.value.copy(
-                canRefreshRecommendations = true,
+                canRefreshRecommendations = radio || mutableState.value.canRefreshRecommendations,
                 remainingContextTracks = (pendingTracks.size + added.size - index - 1).coerceAtLeast(0),
                 contextTailId = null,
             )
             return
         }
-        if (player.currentMediaItem?.mediaId != seedId) return
+        if (if (radio) player.currentMediaItem?.mediaId != seedId else context().first.none { it.id == seedId }) return
         val known = (before + queue + after).mapTo(HashSet(), Music::id)
         val added = tracks.filter(Music::isPlayableTrack)
             .filter { it.id !in seenRadioRecommendationIds }
@@ -334,8 +339,10 @@ class SpotifyPlayer(context: Context, scope: CoroutineScope) : AutoCloseable {
         if (added.isEmpty()) return
         after = after + added
         ShuffleMemory.original = ShuffleMemory.original?.let { it + added }
-        hasRadioRecommendations = true
-        seenRadioRecommendationIds.addAll(added.map(Music::id))
+        if (radio) {
+            hasRadioRecommendations = true
+            seenRadioRecommendationIds.addAll(added.map(Music::id))
+        }
         update(player)
     }
     /** Marks a queue loaded from a radio station as eligible for recommendation refresh. */
