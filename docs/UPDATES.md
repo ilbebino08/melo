@@ -2,10 +2,12 @@
 
 ## Behavior
 
-Update checks are disabled by default for source builds. To enable them, pass
-`-PmeloUpdateRepository=aarush-io/Melo` when building. No build falls back
-to another project's releases. An unconfigured manual check explains that updates
-are unavailable rather than reporting a false up-to-date result.
+Every build, source builds included, checks the releases of `aarush-io/melo` unless told
+otherwise. A fork should pass its own repository with
+`-PmeloUpdateRepository=<owner>/<repository>` when building, so that it never offers the
+upstream APK. An empty value, `-PmeloUpdateRepository=`, turns update checks off; a manual
+check then explains that updates are unavailable rather than reporting a false up-to-date
+result.
 
 A configured build checks the latest public stable release of its repository each time
 the main activity starts, including a return from the background. Checks run without
@@ -46,8 +48,9 @@ network failures are retried next launch.
 
 - Public GitHub API only; no embedded GitHub token and no Spotify session headers.
 - APK URLs must be HTTPS downloads from this repository. HTTPS-to-HTTP redirects
-  are disabled. The expected `Melo-v<version>.apk` asset is preferred; otherwise
-  exactly one APK must exist.
+  are disabled. The phone app prefers the `Melo-v<version>.apk` asset; without it, exactly
+  one APK other than the TV and island ones must exist. The TV and island apps take only
+  their own `Melo-TV-v<version>.apk` and `Melo-Island-v<version>.apk`.
 - Byte count is checked, along with GitHub's SHA-256 asset digest when supplied.
   Downloads are limited to 512 MiB. Missing digests do not disable the independent
   package/version/certificate checks.

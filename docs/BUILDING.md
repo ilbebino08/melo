@@ -13,7 +13,9 @@ The native code is AutoMix's analyser and loop mixer (`native/analyzer`, `native
 
 AutoMix's models run on ONNX Runtime from `app/libs/onnxruntime-android-1.28.0-automix.aar`, the official AAR with a runtime reduced to the operators the models use. `native/onnxruntime/build.sh` rebuilds it on Linux or WSL; see the comments at its top. The models themselves are not in the APK: the app downloads them from the `automix-models` release when AutoMix is first turned on.
 
-Firebase Analytics is only compiled in when `app/google-services.json` exists. The live listener count is only sent when the build sets `-PmeloStatsEndpoint=https://<host>/api/presence`.
+Firebase Analytics is only compiled in when `app/google-services.json` exists. Every build sends the live listener count to `https://api.melo.aarushsagar.com/api/presence` by default; `-PmeloStatsEndpoint=https://<host>/api/presence` sends it elsewhere, and an empty value, `-PmeloStatsEndpoint=`, turns it off.
+
+Update checks read the releases of `aarush-io/melo` by default. A fork should set `-PmeloUpdateRepository=<owner>/<repository>`; see [Application updates](UPDATES.md).
 
 ## Windows
 
